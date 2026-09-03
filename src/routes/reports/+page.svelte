@@ -30,6 +30,10 @@
 		category?: Category;
 		description: string | null;
 		amount_cents: number;
+		// Multi-currency support - stored USD value when available
+		original_amount_cents?: number | null;
+		original_currency?: string | null;
+		exchange_rate_thousandths?: number | null;
 	}
 
 	interface Tag {
@@ -58,6 +62,8 @@
 	let loading = $state(true);
 	let exporting = $state(false);
 	let filterQuery = $state('');
+	// Conversion directive, e.g. conversion:MXN-USD@17.10 (1 USD = 17.10 MXN)
+	let conversion = $state<{ from: string; to: string; rate: number } | null>(null);
 
 	// Pagination state
 	let currentPage = $state(1);
@@ -99,6 +105,7 @@
 
 			filterTimeout = setTimeout(() => {
 				currentPage = 1; // Reset to first page on filter change
+				parseConversion(filterQuery);
 				fetchTransactions();
 				filterTimeout = null; // Clear the timeout reference after fetching
 			}, 500);
@@ -135,7 +142,7 @@
 
 	async function fetchTransactions() {
 		try {
-			const parsed = parseQuery(filterQuery);
+			const parsed = parseQuery(stripConversion(filterQuery));
 			const queryString = buildQueryString(parsed);
 			const url = `/api/transactions?page=${currentPage}&limit=${itemsPerPage}&sort=transaction_date&order=desc&line_level_filter=true${queryString ? '&' + queryString : ''}`;
 
@@ -191,11 +198,70 @@
 		return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 	}
 
+	const CONVERSION_RE = /conversion:\s*([A-Za-z]{3})\s*-\s*([A-Za-z]{3})\s*@\s*([\d.]+)/;
+
+	function parseConversion(query: string) {
+		const match = query.match(CONVERSION_RE);
+		if (match) {
+			const from = match[1].toUpperCase();
+			const to = match[2].toUpperCase();
+			const rate = parseFloat(match[3]);
+			if (rate > 0) {
+				conversion = { from, to, rate };
+				return;
+			}
+		}
+		conversion = null;
+	}
+
+	function stripConversion(query: string): string {
+		return query.replace(CONVERSION_RE, '').trim();
+	}
+
+	// Convert amount from its own currency to USD cents using active conversion rate
+	function usdFrom(amountCents: number, rate: number): number {
+		return Math.round(amountCents / rate);
+	}
+
+	// USD cents for a single line, or null if conversion not active.
+	// Uses a stored USD value when present; only converts MXN lines when none exists.
+	function lineUsdCents(line: TransactionLine, tx: Transaction): number | null {
+		if (!conversion) return null;
+		// Prefer a stored USD value if one exists
+		if (line.original_currency === 'USD' && line.original_amount_cents != null) {
+			return line.original_amount_cents;
+		}
+		// Otherwise the line is in the transaction's currency (account or receipt)
+		const lineCurrency = tx.receipt_currency || tx.account?.currency || 'USD';
+		if (lineCurrency === conversion.from) {
+			// Convert from-currency (MXN) amount to USD
+			return usdFrom(line.amount_cents, conversion.rate);
+		}
+		// Already in USD
+		return line.amount_cents;
+	}
+
+	// USD cents for a single transaction, or null if conversion not active.
+	// total_cents is already USD unless the account is MXN; converts only MXN accounts.
+	function txUsdCents(tx: Transaction): number | null {
+		if (!conversion) return null;
+		const accCurrency = tx.account?.currency || 'USD';
+		if (accCurrency === 'USD') {
+			// total_cents is already the USD value
+			return tx.total_cents;
+		}
+		if (accCurrency === conversion.from) {
+			// Account holds its own currency (e.g. MXN): convert to USD
+			return usdFrom(tx.total_cents, conversion.rate);
+		}
+		return null;
+	}
+
 	async function exportToCSV() {
 		exporting = true;
 		try {
 			// Fetch ALL transactions without pagination
-			const parsed = parseQuery(filterQuery);
+			const parsed = parseQuery(stripConversion(filterQuery));
 			const queryString = buildQueryString(parsed);
 			const url = `/api/transactions?limit=999999&sort=transaction_date&order=desc&line_level_filter=true${queryString ? '&' + queryString : ''}`;
 
@@ -215,6 +281,7 @@
 			const csvRows: string[] = [];
 
 			// CSV Headers
+			const usdValueHeader = ['USD value'];
 			csvRows.push([
 				'Date',
 				'Transaction',
@@ -226,6 +293,7 @@
 				'Category',
 				'Line Description',
 				'Line Amount',
+				...(conversion ? usdValueHeader : []),
 				'Line Currency'
 			].map(escapeCSV).join(','));
 
@@ -253,6 +321,7 @@
 							getCategoryName(line.category_id),
 							line.description || '',
 							formatCurrency(line.amount_cents),
+							...(conversion ? [formatCurrency(lineUsdCents(line, transaction) ?? 0)] : []),
 							transaction.receipt_currency ? transaction.receipt_currency : currency,
 						].map(escapeCSV).join(','));
 					});
@@ -272,6 +341,7 @@
 						getCategoryName(transaction.lines![0].category_id),
 						transaction.lines![0].description || '',
 						total,
+						...(conversion ? [formatCurrency(txUsdCents(transaction) ?? 0)] : []),
 						transaction.receipt_currency ? transaction.receipt_currency : currency,
 					].map(escapeCSV).join(','));
 				}
@@ -329,36 +399,37 @@
 		{#snippet children()}
 			<div class="space-y-4">
 				<!-- Filter Section -->
-				<div class="flex flex-col sm:flex-row gap-3 sm:items-end">
-					<div class="flex-1">
-						<TextInput
-							bind:value={filterQuery}
-							placeholder="category:groceries and counterparty:amazon"
-							label="Filter Query"
-						/>
-						<p class="mt-1 text-xs text-gray-500 break-words">
-							Filter by <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">category:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">tag:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">account:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">counterparty:</code>. Supports <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">and</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">or</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">()</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">:-</code> (empty)
-						</p>
+				<div class="space-y-2">
+					<div class="flex flex-col sm:flex-row gap-3">
+						<div class="flex-1">
+							<TextInput
+								bind:value={filterQuery}
+								placeholder="category:groceries and counterparty:amazon"
+							/>
+						</div>
+						<Button
+							variant="primary"
+							onclick={exportToCSV}
+							disabled={exporting || loading}
+							class="self-start sm:self-end py-2.5"
+						>
+							{#if exporting}
+								<svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+									<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+									<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+								</svg>
+								Exporting...
+							{:else}
+								<svg class="w-5 h-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+									<path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+								</svg>
+								Export CSV
+							{/if}
+						</Button>
 					</div>
-					<Button
-						variant="primary"
-						onclick={exportToCSV}
-						disabled={exporting || loading}
-						class="w-full sm:w-auto"
-					>
-						{#if exporting}
-							<svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-								<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-								<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-							</svg>
-							Exporting...
-						{:else}
-							<svg class="w-5 h-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-								<path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-							</svg>
-							Export CSV
-						{/if}
-					</Button>
+					<p class="text-xs text-gray-500 break-words">
+						Filter by <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">category:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">tag:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">account:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">counterparty:</code>. Supports <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">and</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">or</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">()</code>, <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">:-</code> (empty), <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">between MM/DD/YYYY and MM/DD/YYYY</code>. Convert with <code class="bg-gray-100 px-1 py-0.5 rounded text-xs">conversion:MXN-USD@17.10</code> (1 USD = 17.10 MXN).
+					</p>
 				</div>
 
 				<!-- Results Summary -->
@@ -435,9 +506,17 @@
 											{#each transaction.lines as line}
 												<div class="text-xs text-gray-700">
 													{getCategoryName(line.category_id)}: ${formatCurrency(line.amount_cents)}
+													{#if conversion && lineUsdCents(line, transaction) !== null}
+														<span class="text-gray-500">= ${formatCurrency(lineUsdCents(line, transaction)!)} USD</span>
+													{/if}
 												</div>
 											{/each}
 										</div>
+										{#if conversion && txUsdCents(transaction) !== null}
+											<div class="text-sm font-semibold text-gray-900 mt-1">
+												USD value: ${formatCurrency(txUsdCents(transaction)!)}
+											</div>
+										{/if}
 									</div>
 								{/if}
 
@@ -466,9 +545,12 @@
 									<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
 									<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Account</th>
 									<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Counterparty</th>
-									<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Categories</th>
-									<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Amount</th>
-									<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tags</th>
+								<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Categories</th>
+								<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Amount</th>
+								{#if conversion}
+									<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">USD value</th>
+								{/if}
+								<th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tags</th>
 								</tr>
 							</thead>
 							<tbody class="bg-white divide-y divide-gray-200">
@@ -490,11 +572,14 @@
 										</td>
 										<td class="px-4 py-3 text-sm text-gray-900">
 											{#if transaction.lines && transaction.lines.length > 0}
-											{console.log(transaction.lines)}
+										{console.log(transaction.lines)}
 												<div class="space-y-1">
 													{#each transaction.lines as line}
 														<div class="text-xs">
 															{getCategoryName(line.category_id)}: ${formatCurrency(line.amount_cents)}
+															{#if conversion && lineUsdCents(line, transaction) !== null}
+																<span class="text-gray-500">= ${formatCurrency(lineUsdCents(line, transaction)!)} USD</span>
+															{/if}
 														</div>
 													{/each}
 												</div>
@@ -510,6 +595,15 @@
 												</div>
 											{/if}
 										</td>
+										{#if conversion}
+											<td class="px-4 py-3 text-sm text-gray-900 whitespace-nowrap font-medium">
+												{#if txUsdCents(transaction) !== null}
+													${formatCurrency(txUsdCents(transaction)!)}
+												{:else}
+													-
+												{/if}
+											</td>
+										{/if}
 										<td class="px-4 py-3 text-sm">
 											{#if transaction.tags && transaction.tags.length > 0}
 												<div class="flex flex-wrap gap-1">

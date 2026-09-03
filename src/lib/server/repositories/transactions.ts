@@ -37,6 +37,7 @@ interface FilterNode {
 
 export interface TransactionWithLines extends Transaction {
 	lines: TransactionLine[];
+	account?: typeof accounts.$inferSelect | null;
 	tags?: Array<{
 		id: number;
 		name: string;
@@ -319,6 +320,13 @@ export class TransactionRepository {
 			}
 		}
 
+		// Fetch accounts for transactions (batch to avoid N+1)
+		const accountIds = [...new Set(items.map(t => t.account_id))];
+		const accountsData = accountIds.length > 0
+			? this.db.select().from(accounts).where(inArray(accounts.id, accountIds)).all()
+			: [];
+		const accountMap = new Map(accountsData.map(a => [a.id, a]));
+
 		// Fetch lines and tags for all transactions
 		const itemsWithLinesAndTags = items.map((transaction) => {
 			// Fetch all lines for this transaction
@@ -370,6 +378,7 @@ export class TransactionRepository {
 
 			return {
 				...transaction,
+				account: accountMap.get(transaction.account_id) || null,
 				lines,
 				tags: transactionTagsData.map(t => ({
 					id: t.tag_id,

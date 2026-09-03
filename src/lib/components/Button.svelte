@@ -39,7 +39,7 @@
 	{type}
 	{disabled}
 	onclick={onclick}
-	class="{baseClasses} {sizeClasses[size]} {variantClasses[variant]}"
+	class="{baseClasses} {sizeClasses[size]} {variantClasses[variant]} {className}"
 >
 	{#if children}
 		{@render children()}
