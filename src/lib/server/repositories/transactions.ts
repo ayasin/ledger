@@ -9,6 +9,7 @@ import {
 	isNull,
 	like,
 	lte,
+	or,
 	sum,
 } from "drizzle-orm";
 import type { Database } from "$lib/server/db";
@@ -43,6 +44,7 @@ interface FilterNode {
 	type: "filter" | "group";
 	field?: "category" | "tag" | "account" | "counterparty";
 	value?: string;
+	negate?: boolean;
 	operator?: "and" | "or";
 	children?: FilterNode[];
 }
@@ -569,16 +571,31 @@ export class TransactionRepository {
 
 	// Evaluate a single filter node
 	private evaluateFilterNode(node: FilterNode): number[] {
+		let ids: number[];
 		if (node.field === "category") {
-			return this.getCategoryTransactionIds(node.value || "");
+			ids = this.getCategoryTransactionIds(node.value || "");
 		} else if (node.field === "tag") {
-			return this.getTagTransactionIds(node.value || "");
+			ids = this.getTagTransactionIds(node.value || "");
 		} else if (node.field === "account") {
-			return this.getAccountTransactionIds(node.value || "");
+			ids = this.getAccountTransactionIds(node.value || "");
 		} else if (node.field === "counterparty") {
-			return this.getCounterpartyTransactionIds(node.value || "");
+			ids = this.getCounterpartyTransactionIds(node.value || "");
+		} else {
+			ids = [];
 		}
-		return [];
+
+		if (node.negate) {
+			// Return the complement: all transactions except those matching positively
+			const matchSet = new Set(ids);
+			return this.getAllTransactionIds().filter((id) => !matchSet.has(id));
+		}
+		return ids;
+	}
+
+	// Get all transaction IDs
+	private getAllTransactionIds(): number[] {
+		return this.db.select({ id: transactions.id }).from(transactions).all()
+			.map((t) => t.id);
 	}
 
 	// Get transaction IDs matching a category filter
@@ -656,12 +673,15 @@ export class TransactionRepository {
 		return [...new Set(txWithTag.map((t) => t.transaction_id))];
 	}
 
-	// Get transaction IDs matching an account filter
+	// Get transaction IDs matching an account filter (matches name OR account code)
 	private getAccountTransactionIds(accountValue: string): number[] {
 		const matchingAccounts = this.db
 			.select({ id: accounts.id })
 			.from(accounts)
-			.where(like(accounts.name, `%${accountValue}%`))
+			.where(or(
+				like(accounts.name, `%${accountValue}%`),
+				like(accounts.code, `%${accountValue}%`),
+			))
 			.all();
 
 		if (matchingAccounts.length === 0) return [];
@@ -710,7 +730,11 @@ export class TransactionRepository {
 	): boolean {
 		if (node.type === "filter") {
 			if (node.field === "category") {
-				return this.lineMatchesCategoryFilter(line, node.value || "");
+				return this.lineMatchesCategoryFilter(
+					line,
+					node.value || "",
+					!!node.negate,
+				);
 			}
 			// Tags and accounts are transaction-level, not line-level
 			return true;
@@ -737,20 +761,24 @@ export class TransactionRepository {
 	private lineMatchesCategoryFilter(
 		line: TransactionLine,
 		categoryValue: string,
+		negate = false,
 	): boolean {
+		let matches: boolean;
 		if (categoryValue === "~empty~") {
-			return line.category_id === null;
+			matches = line.category_id === null;
+		} else {
+			const matchingCategories = this.db
+				.select({ id: categories.id })
+				.from(categories)
+				.where(like(categories.name, `%${categoryValue}%`))
+				.all();
+
+			const categoryIds = matchingCategories.map((c) => c.id);
+			matches = line.category_id !== null &&
+				categoryIds.includes(line.category_id);
 		}
 
-		const matchingCategories = this.db
-			.select({ id: categories.id })
-			.from(categories)
-			.where(like(categories.name, `%${categoryValue}%`))
-			.all();
-
-		const categoryIds = matchingCategories.map((c) => c.id);
-		return line.category_id !== null &&
-			categoryIds.includes(line.category_id);
+		return negate ? !matches : matches;
 	}
 
 	async findById(id: number): Promise<TransactionWithLines | null> {

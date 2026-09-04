@@ -904,11 +904,11 @@
 					<TextInput
 						label=""
 						type="text"
-						placeholder='category:groceries and counterparty:amazon'
+						placeholder='category:groceries and tag:cormati and tag:-US'
 						bind:value={filterQuery}
 					/>
 					<p class="mt-1 text-xs text-gray-500 wrap-break-word">
-						Filter by <code class="bg-gray-100 px-1 py-0.5 rounded">category:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">tag:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">account:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">counterparty:</code>. Supports <code class="bg-gray-100 px-1 py-0.5 rounded">and</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">or</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">()</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">:-</code> (empty)
+						Filter by <code class="bg-gray-100 px-1 py-0.5 rounded">category:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">tag:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">account:</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">counterparty:</code>. Combine with <code class="bg-gray-100 px-1 py-0.5 rounded">and</code>, <code class="bg-gray-100 px-1 py-0.5 rounded">or</code>, and parentheses <code class="bg-gray-100 px-1 py-0.5 rounded">()</code>. Prefix a value with <code class="bg-gray-100 px-1 py-0.5 rounded">-</code> to exclude matches (e.g. <code class="bg-gray-100 px-1 py-0.5 rounded">tag:cormati and tag:-US</code>). Use <code class="bg-gray-100 px-1 py-0.5 rounded">field:-</code> to match empty/null values. <code class="bg-gray-100 px-1 py-0.5 rounded">account:</code> matches name or account number.
 					</p>
 				</div>
 			</div>

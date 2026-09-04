@@ -6,6 +6,7 @@ export interface FilterNode {
 	field?: 'category' | 'tag' | 'account' | 'counterparty';
 	value?: string;
 	isEmpty?: boolean; // true if value is "-" meaning filter for empty/null
+	negate?: boolean; // true if value has a "-" prefix meaning exclude matches
 
 	// For group nodes:
 	operator?: 'and' | 'or';
@@ -25,6 +26,7 @@ export interface FilterExpression {
 	field: 'category' | 'tag' | 'account' | 'counterparty';
 	value: string;
 	isEmpty?: boolean;
+	negate?: boolean;
 	operator?: 'and' | 'or';
 	group?: FilterExpression[];
 }
@@ -34,7 +36,7 @@ type Token =
 	| { type: 'rparen' }
 	| { type: 'and' }
 	| { type: 'or' }
-	| { type: 'filter'; field: 'category' | 'tag' | 'account' | 'counterparty'; value: string; isEmpty: boolean }
+	| { type: 'filter'; field: 'category' | 'tag' | 'account' | 'counterparty'; value: string; isEmpty: boolean; negate: boolean }
 	| { type: 'eof' };
 
 class Tokenizer {
@@ -93,12 +95,19 @@ class Tokenizer {
 			const filterMatch = query.substring(i).match(/^(category|tag|account|counterparty):("([^"]+)"|(\S+))/i);
 			if (filterMatch) {
 				const field = filterMatch[1].toLowerCase() as 'category' | 'tag' | 'account' | 'counterparty';
-				const value = filterMatch[3] || filterMatch[4];
+				let value = filterMatch[3] || filterMatch[4];
+				// "-" prefix negates the filter (e.g. tag:-US). A bare "-" means "empty/null".
+				const isEmpty = value === '-';
+				let negate = !isEmpty && value.length > 1 && value.startsWith('-');
+				if (negate) {
+					value = value.slice(1);
+				}
 				this.tokens.push({
 					type: 'filter',
 					field,
 					value,
-					isEmpty: value === '-'
+					isEmpty,
+					negate
 				});
 				i += filterMatch[0].length;
 				continue;
@@ -214,7 +223,8 @@ class Parser {
 				type: 'filter',
 				field: token.field,
 				value: token.value,
-				isEmpty: token.isEmpty
+				isEmpty: token.isEmpty,
+				negate: token.negate
 			};
 		}
 
@@ -268,7 +278,8 @@ function flattenFilterTree(node?: FilterNode): FilterExpression[] {
 		return [{
 			field: node.field!,
 			value: node.value!,
-			isEmpty: node.isEmpty
+			isEmpty: node.isEmpty,
+			negate: node.negate
 		}];
 	}
 
@@ -329,7 +340,8 @@ function serializeFilterNode(node: FilterNode): any {
 		return {
 			type: 'filter',
 			field: node.field,
-			value: node.isEmpty ? '~empty~' : node.value
+			value: node.isEmpty ? '~empty~' : node.value,
+			...(!node.isEmpty && node.negate ? { negate: true } : {})
 		};
 	}
 
