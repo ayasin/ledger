@@ -20,7 +20,7 @@ describe('AiSettingsRepository', () => {
 		expect(settings).toMatchObject({
 			id: 1,
 			enabled: false,
-			base_url: 'http://localhost:11434/v1',
+			base_url: 'https://ollama.com/v1',
 			model: ''
 		});
 		expect(settings.created_at).toBeInstanceOf(Date);
@@ -58,7 +58,7 @@ describe('AiSettingsRepository', () => {
 		expect(settings).toMatchObject({
 			id: 1,
 			enabled: false,
-			base_url: 'http://localhost:11434/v1'
+			base_url: 'https://ollama.com/v1'
 		});
 
 		testDb.db.run('DELETE FROM ai_settings WHERE id = 1');

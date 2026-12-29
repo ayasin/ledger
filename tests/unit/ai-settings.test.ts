@@ -48,7 +48,7 @@ describe('AiSettingsService', () => {
 		const initial = await service.getPublicSettings();
 		expect(initial).toMatchObject({
 			enabled: false,
-			baseUrl: 'http://localhost:11434/v1',
+			baseUrl: 'https://ollama.com/v1',
 			model: '',
 			hasApiKey: false
 		});
@@ -76,7 +76,7 @@ describe('AiSettingsService', () => {
 		expect(settings.hasApiKey).toBe(true);
 		expect(await service.getResolvedSettings()).toEqual({
 			enabled: false,
-			baseUrl: 'http://localhost:11434/v1',
+			baseUrl: 'https://ollama.com/v1',
 			model: '',
 			apiKey: 'env-secret'
 		});

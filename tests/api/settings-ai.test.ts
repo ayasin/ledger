@@ -31,7 +31,7 @@ describe('AI settings API', () => {
 		const body = await readJson(response);
 		expect(body.data).toMatchObject({
 			enabled: false,
-			baseUrl: 'http://localhost:11434/v1',
+			baseUrl: 'https://ollama.com/v1',
 			model: '',
 			hasApiKey: false
 		});

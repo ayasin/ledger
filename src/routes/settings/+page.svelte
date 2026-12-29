@@ -30,7 +30,7 @@
 
 	let settings = $state<AiSettings>({
 		enabled: false,
-		baseUrl: 'http://localhost:11434/v1',
+		baseUrl: 'https://ollama.com/v1',
 		model: '',
 		hasApiKey: false,
 		updatedAt: ''
@@ -141,7 +141,7 @@
 		{:else}
 			<Card
 				title="AI Provider"
-				subtitle="Uses an OpenAI-compatible API. For local Ollama, the default is http://localhost:11434/v1."
+				subtitle="Uses Ollama's OpenAI-compatible API. Default is https://ollama.com/v1 (Ollama Cloud); for local Ollama use http://localhost:11434/v1."
 			>
 				<form
 					class="flex flex-col gap-5"
@@ -173,7 +173,7 @@
 
 					<TextInput
 						label="OpenAI-compatible base URL"
-						placeholder="http://localhost:11434/v1"
+						placeholder="https://ollama.com/v1"
 						bind:value={settings.baseUrl}
 						disabled={saving}
 						required
@@ -181,7 +181,7 @@
 
 					<TextInput
 						label="Model"
-						placeholder="llama3.1"
+						placeholder="gemma4:31b"
 						bind:value={settings.model}
 						disabled={saving}
 					/>
@@ -194,8 +194,8 @@
 							</p>
 						{:else}
 							<p class="mt-1 text-sm text-gray-600">
-								Not configured. Set <code>AI_API_KEY</code> in your environment if your provider
-								requires authentication, then restart the app. Optional for local Ollama.
+								Not configured. Set <code>AI_API_KEY</code> in your environment (required for
+								Ollama Cloud, optional for local Ollama), then restart the app.
 							</p>
 						{/if}
 						<p class="mt-2 text-xs text-gray-500">

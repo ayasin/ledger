@@ -128,9 +128,9 @@ If any multi-currency field is present, all required fields must be present. For
 
 ## AI Configuration
 
-- The Settings page (`/settings`) uses an OpenAI-compatible API; local Ollama default base URL is `http://localhost:11434/v1`, model e.g. `llama3.1`.
+- The Settings page (`/settings`) uses Ollama's OpenAI-compatible API; default base URL is `https://ollama.com/v1` (Ollama Cloud, requires `AI_API_KEY`), model e.g. `gemma4:31b`. For local Ollama use `http://localhost:11434/v1` (API key optional).
 - Settings stored in DB (`ai_settings` row `id = 1`): `enabled`, `base_url`, `model`. `AiSettingsService` normalizes base URLs (appends `/v1` when path is empty).
-- **API key is env-only:** `AI_API_KEY` is read at runtime via `getAiApiKey()` in `src/lib/server/env.ts` and sent as `Authorization: Bearer <key>` when non-empty. It is optional for local Ollama. The API returns only `hasApiKey` (boolean status); the key is never stored in the DB or returned. Restart the app after changing it.
+- **API key is env-only:** `AI_API_KEY` is read at runtime via `getAiApiKey()` in `src/lib/server/env.ts` and sent as `Authorization: Bearer <key>` when non-empty. It is required for Ollama Cloud and optional for local Ollama. The API returns only `hasApiKey` (boolean status); the key is never stored in the DB or returned. Restart the app after changing it.
 - `AiService` (`src/lib/server/services/ai.ts`) is the entry point for future AI features: `listModels()`, `chatCompletion(messages, options)`, `testConnection()`. It reads settings from the DB, uses `fetch` with a 30s default timeout, and throws `AiConfigError` (config/disabled) or `AiProviderError` (network/provider errors).
 - Settings endpoints are available to any authenticated user (all current users share full access; there is no role system).
 - Tests mock `fetch` and use `AiSettingsService`/`AiService` against a test DB; keep API keys out of logs and API responses.
@@ -151,7 +151,7 @@ If any multi-currency field is present, all required fields must be present. For
 `.env` (see `.env.example`):
 - `DATABASE_URL` (default `./data/accounting.db`)
 - `JWT_SECRET` (**required, min 32 chars**), `JWT_EXPIRES_IN` (default `7d`)
-- `AI_API_KEY` (optional; sent as Bearer token to the configured OpenAI-compatible AI provider)
+- `AI_API_KEY` (required for Ollama Cloud, optional for local Ollama; sent as Bearer token to the configured OpenAI-compatible provider)
 - `UPLOAD_DIR` (optional, default `./data/uploads`)
 - Backup: `BACKUP_DIR`, `BACKUP_MAX_BACKUPS`, `BACKUP_SCHEDULE`, `BACKUP_ON_START`
 - S3: `S3_REGION`, `S3_BUCKET`, `S3_PREFIX`, `S3_ENDPOINT`, `S3_MAX_BACKUPS`
