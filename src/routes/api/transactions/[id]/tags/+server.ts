@@ -1,7 +1,5 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { transactionTags } from '$lib/server/db/schema';
-import { eq } from 'drizzle-orm';
 
 export const PUT: RequestHandler = async ({ locals, params, request }) => {
 	try {
@@ -16,18 +14,15 @@ export const PUT: RequestHandler = async ({ locals, params, request }) => {
 			return json({ error: { message: 'tag_ids must be an array' } }, { status: 400 });
 		}
 
-		// Delete existing tags
-		locals.db.delete(transactionTags).where(eq(transactionTags.transaction_id, transactionId)).run();
-
-		// Insert new tags
-		if (tag_ids.length > 0) {
-			locals.db.insert(transactionTags).values(
-				tag_ids.map((tag_id: number) => ({
-					transaction_id: transactionId,
-					tag_id
-				}))
-			).run();
-		}
+		locals.db.transaction(() => {
+			locals.db.run('DELETE FROM transaction_tags WHERE transaction_id = ?', [transactionId]);
+			for (const tagId of tag_ids) {
+				locals.db.run(
+					'INSERT INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)',
+					[transactionId, tagId]
+				);
+			}
+		});
 
 		return json({ data: { success: true } });
 	} catch (error) {

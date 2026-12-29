@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'crypto';
 import {
   existsSync,
@@ -41,9 +41,9 @@ export function calculateFileHash(filePath: string): string {
  * Checkpoint the WAL file to ensure all data is in the main database
  */
 export function checkpointWAL(dbPath: string): void {
-  const db = new Database(dbPath);
+  const db = new DatabaseSync(dbPath);
   try {
-    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   } finally {
     db.close();
   }
@@ -53,7 +53,7 @@ export function checkpointWAL(dbPath: string): void {
  * Verify that a backup file is a valid SQLite database
  */
 export function verifyBackup(backupPath: string): void {
-  const db = new Database(backupPath, { readonly: true });
+  const db = new DatabaseSync(backupPath, { readOnly: true });
   try {
     // Try to query sqlite_master to verify the database is readable
     const result = db.prepare('SELECT COUNT(*) as count FROM sqlite_master').get() as { count: number };

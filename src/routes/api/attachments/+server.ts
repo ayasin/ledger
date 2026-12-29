@@ -6,18 +6,21 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { randomBytes } from 'crypto';
 
-const UPLOAD_DIR = './data/uploads';
+function getUploadDir(): string {
+	return process.env.UPLOAD_DIR || './data/uploads';
+}
 
 // Ensure upload directory exists
-async function ensureUploadDir() {
-	if (!existsSync(UPLOAD_DIR)) {
-		await mkdir(UPLOAD_DIR, { recursive: true });
+async function ensureUploadDir(dir: string) {
+	if (!existsSync(dir)) {
+		await mkdir(dir, { recursive: true });
 	}
 }
 
 export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
-		await ensureUploadDir();
+		const uploadDir = getUploadDir();
+		await ensureUploadDir(uploadDir);
 
 		const formData = await request.formData();
 		const file = formData.get('file') as File | null;
@@ -49,7 +52,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		// Generate unique filename
 		const ext = file.name.split('.').pop() || '';
 		const uniqueName = `${Date.now()}-${randomBytes(8).toString('hex')}.${ext}`;
-		const filePath = join(UPLOAD_DIR, uniqueName);
+		const filePath = join(uploadDir, uniqueName);
 
 		// Save file to disk
 		const buffer = Buffer.from(await file.arrayBuffer());

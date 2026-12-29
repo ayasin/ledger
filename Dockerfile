@@ -1,7 +1,6 @@
-FROM node:20-alpine
+FROM node:24-alpine
 
-# Install dependencies for native modules (bcrypt, better-sqlite3)
-RUN apk add --no-cache python3 make g++ sqlite
+# SQLite is built into Node via node:sqlite; no native build toolchain is required.
 
 WORKDIR /app
 

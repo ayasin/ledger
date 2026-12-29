@@ -4,7 +4,7 @@ This is a spending ledger designed to work with multiple currencies and make tax
 
 # Getting started
 
-- Downlaod and install node if you don't already have it
+- Download and install Node.js 22.13 or newer if you don't already have it
 - Clone this repo into a folder of your choice
 - Copy .env.example to .env
 - Edit the JWT_SECRET to be something that's not the default value

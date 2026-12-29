@@ -1,4 +1,4 @@
-CREATE TABLE `accounts` (
+CREATE TABLE IF NOT EXISTS `accounts` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`code` text NOT NULL,
 	`name` text NOT NULL,
@@ -11,12 +11,13 @@ CREATE TABLE `accounts` (
 	`updated_at` integer DEFAULT (unixepoch()) NOT NULL,
 	FOREIGN KEY (`parent_id`) REFERENCES `accounts`(`id`) ON UPDATE no action ON DELETE set null
 );
---> statement-breakpoint
-CREATE UNIQUE INDEX `accounts_code_unique` ON `accounts` (`code`);--> statement-breakpoint
-CREATE INDEX `accounts_type_idx` ON `accounts` (`type`);--> statement-breakpoint
-CREATE INDEX `accounts_status_idx` ON `accounts` (`status`);--> statement-breakpoint
-CREATE INDEX `accounts_parent_id_idx` ON `accounts` (`parent_id`);--> statement-breakpoint
-CREATE TABLE `attachments` (
+
+CREATE UNIQUE INDEX IF NOT EXISTS `accounts_code_unique` ON `accounts` (`code`);
+CREATE INDEX IF NOT EXISTS `accounts_type_idx` ON `accounts` (`type`);
+CREATE INDEX IF NOT EXISTS `accounts_status_idx` ON `accounts` (`status`);
+CREATE INDEX IF NOT EXISTS `accounts_parent_id_idx` ON `accounts` (`parent_id`);
+
+CREATE TABLE IF NOT EXISTS `attachments` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`transaction_id` integer NOT NULL,
 	`filename` text NOT NULL,
@@ -28,9 +29,10 @@ CREATE TABLE `attachments` (
 	`updated_at` integer DEFAULT (unixepoch()) NOT NULL,
 	FOREIGN KEY (`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE no action ON DELETE cascade
 );
---> statement-breakpoint
-CREATE INDEX `attachments_transaction_id_idx` ON `attachments` (`transaction_id`);--> statement-breakpoint
-CREATE TABLE `categories` (
+
+CREATE INDEX IF NOT EXISTS `attachments_transaction_id_idx` ON `attachments` (`transaction_id`);
+
+CREATE TABLE IF NOT EXISTS `categories` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`name` text NOT NULL,
 	`description` text,
@@ -43,19 +45,21 @@ CREATE TABLE `categories` (
 	`updated_at` integer DEFAULT (unixepoch()) NOT NULL,
 	FOREIGN KEY (`parent_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE set null
 );
---> statement-breakpoint
-CREATE INDEX `categories_type_idx` ON `categories` (`type`);--> statement-breakpoint
-CREATE INDEX `categories_parent_id_idx` ON `categories` (`parent_id`);--> statement-breakpoint
-CREATE TABLE `tags` (
+
+CREATE INDEX IF NOT EXISTS `categories_type_idx` ON `categories` (`type`);
+CREATE INDEX IF NOT EXISTS `categories_parent_id_idx` ON `categories` (`parent_id`);
+
+CREATE TABLE IF NOT EXISTS `tags` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`name` text NOT NULL,
 	`color` text,
 	`created_at` integer DEFAULT (unixepoch()) NOT NULL,
 	`updated_at` integer DEFAULT (unixepoch()) NOT NULL
 );
---> statement-breakpoint
-CREATE UNIQUE INDEX `tags_name_unique` ON `tags` (`name`);--> statement-breakpoint
-CREATE TABLE `transaction_lines` (
+
+CREATE UNIQUE INDEX IF NOT EXISTS `tags_name_unique` ON `tags` (`name`);
+
+CREATE TABLE IF NOT EXISTS `transaction_lines` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`transaction_id` integer NOT NULL,
 	`category_id` integer,
@@ -69,20 +73,22 @@ CREATE TABLE `transaction_lines` (
 	FOREIGN KEY (`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON UPDATE no action ON DELETE set null
 );
---> statement-breakpoint
-CREATE INDEX `transaction_lines_transaction_id_idx` ON `transaction_lines` (`transaction_id`);--> statement-breakpoint
-CREATE INDEX `transaction_lines_category_id_idx` ON `transaction_lines` (`category_id`);--> statement-breakpoint
-CREATE TABLE `transaction_tags` (
+
+CREATE INDEX IF NOT EXISTS `transaction_lines_transaction_id_idx` ON `transaction_lines` (`transaction_id`);
+CREATE INDEX IF NOT EXISTS `transaction_lines_category_id_idx` ON `transaction_lines` (`category_id`);
+
+CREATE TABLE IF NOT EXISTS `transaction_tags` (
 	`transaction_id` integer NOT NULL,
 	`tag_id` integer NOT NULL,
 	`created_at` integer DEFAULT (unixepoch()) NOT NULL,
 	FOREIGN KEY (`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`tag_id`) REFERENCES `tags`(`id`) ON UPDATE no action ON DELETE cascade
 );
---> statement-breakpoint
-CREATE INDEX `transaction_tags_transaction_id_idx` ON `transaction_tags` (`transaction_id`);--> statement-breakpoint
-CREATE INDEX `transaction_tags_tag_id_idx` ON `transaction_tags` (`tag_id`);--> statement-breakpoint
-CREATE TABLE `transactions` (
+
+CREATE INDEX IF NOT EXISTS `transaction_tags_transaction_id_idx` ON `transaction_tags` (`transaction_id`);
+CREATE INDEX IF NOT EXISTS `transaction_tags_tag_id_idx` ON `transaction_tags` (`tag_id`);
+
+CREATE TABLE IF NOT EXISTS `transactions` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`transaction_date` integer NOT NULL,
 	`posting_date` integer,
@@ -99,12 +105,13 @@ CREATE TABLE `transactions` (
 	`updated_at` integer DEFAULT (unixepoch()) NOT NULL,
 	FOREIGN KEY (`account_id`) REFERENCES `accounts`(`id`) ON UPDATE no action ON DELETE restrict
 );
---> statement-breakpoint
-CREATE INDEX `transactions_transaction_date_idx` ON `transactions` (`transaction_date`);--> statement-breakpoint
-CREATE INDEX `transactions_account_id_idx` ON `transactions` (`account_id`);--> statement-breakpoint
-CREATE INDEX `transactions_status_idx` ON `transactions` (`status`);--> statement-breakpoint
-CREATE INDEX `transactions_reference_idx` ON `transactions` (`reference`);--> statement-breakpoint
-CREATE TABLE `users` (
+
+CREATE INDEX IF NOT EXISTS `transactions_transaction_date_idx` ON `transactions` (`transaction_date`);
+CREATE INDEX IF NOT EXISTS `transactions_account_id_idx` ON `transactions` (`account_id`);
+CREATE INDEX IF NOT EXISTS `transactions_status_idx` ON `transactions` (`status`);
+CREATE INDEX IF NOT EXISTS `transactions_reference_idx` ON `transactions` (`reference`);
+
+CREATE TABLE IF NOT EXISTS `users` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`email` text NOT NULL,
 	`password_hash` text NOT NULL,
@@ -113,6 +120,6 @@ CREATE TABLE `users` (
 	`created_at` integer DEFAULT (unixepoch()) NOT NULL,
 	`updated_at` integer DEFAULT (unixepoch()) NOT NULL
 );
---> statement-breakpoint
-CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`);--> statement-breakpoint
-CREATE INDEX `users_email_idx` ON `users` (`email`);
+
+CREATE UNIQUE INDEX IF NOT EXISTS `users_email_unique` ON `users` (`email`);
+CREATE INDEX IF NOT EXISTS `users_email_idx` ON `users` (`email`);

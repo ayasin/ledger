@@ -1,6 +1,6 @@
-import { eq, desc, asc, count } from 'drizzle-orm';
-import type { Database } from '$lib/server/db';
-import { tags, type Tag, type NewTag } from '$lib/server/db/schema';
+import type { Database, QueryParams } from '$lib/server/db';
+import { mapTag, type TagRow } from '$lib/server/db/mappers';
+import type { NewTag, Tag } from '$lib/server/db/schema';
 import type { ListOptions } from '$lib/types/api';
 
 export interface TagFilter extends ListOptions {}
@@ -9,24 +9,18 @@ export class TagRepository {
 	constructor(private db: Database) {}
 
 	async findAll(filter: TagFilter = {}) {
-		const { page = 1, limit = 50, sort = 'name', order = 'asc' } = filter;
+		const { page = 1, limit = 50, order = 'asc' } = filter;
 		const offset = (page - 1) * limit;
+		const orderDirection = order === 'desc' ? 'DESC' : 'ASC';
 
-		const orderByColumn = tags.name;
-		const orderFn = order === 'desc' ? desc : asc;
+		const rows = this.db.all<TagRow>(
+			`SELECT * FROM tags ORDER BY name ${orderDirection} LIMIT ? OFFSET ?`,
+			[limit, offset]
+		);
+		const items = rows.map(mapTag);
 
-		const items = this.db
-			.select()
-			.from(tags)
-			.orderBy(orderFn(orderByColumn))
-			.limit(limit)
-			.offset(offset)
-			.all();
-
-		const [{ value: total }] = this.db
-			.select({ value: count() })
-			.from(tags)
-			.all();
+		const totalRow = this.db.get<{ value: number }>('SELECT COUNT(*) AS value FROM tags');
+		const total = Number(totalRow?.value ?? 0);
 
 		return {
 			items,
@@ -40,21 +34,44 @@ export class TagRepository {
 	}
 
 	async findById(id: number): Promise<Tag | undefined> {
-		return this.db.select().from(tags).where(eq(tags.id, id)).limit(1).get();
+		const row = this.db.get<TagRow>('SELECT * FROM tags WHERE id = ? LIMIT 1', [id]);
+		return row ? mapTag(row) : undefined;
 	}
 
 	async create(data: NewTag): Promise<Tag> {
-		const [result] = this.db.insert(tags).values(data).returning().all();
-		return result;
+		const row = this.db.get<TagRow>(
+			'INSERT INTO tags (name, color) VALUES (?, ?) RETURNING *',
+			[data.name, data.color ?? null]
+		);
+		return mapTag(row!);
 	}
 
 	async update(id: number, data: Partial<NewTag>): Promise<Tag | undefined> {
-		const [result] = this.db.update(tags).set(data).where(eq(tags.id, id)).returning().all();
-		return result;
+		const fields: Record<string, (value: any) => any> = {
+			name: (value) => value,
+			color: (value) => value ?? null
+		};
+		const sets: string[] = [];
+		const params: QueryParams = [];
+		for (const [key, convert] of Object.entries(fields)) {
+			const value = (data as Record<string, any>)[key];
+			if (value !== undefined) {
+				sets.push(`${key} = ?`);
+				params.push(convert(value));
+			}
+		}
+		sets.push('updated_at = unixepoch()');
+		params.push(id);
+
+		const row = this.db.get<TagRow>(
+			`UPDATE tags SET ${sets.join(', ')} WHERE id = ? RETURNING *`,
+			params
+		);
+		return row ? mapTag(row) : undefined;
 	}
 
 	async delete(id: number): Promise<boolean> {
-		const result = this.db.delete(tags).where(eq(tags.id, id)).run();
+		const result = this.db.run('DELETE FROM tags WHERE id = ?', [id]);
 		return result.changes > 0;
 	}
 }

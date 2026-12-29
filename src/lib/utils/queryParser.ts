@@ -92,7 +92,7 @@ class Tokenizer {
 			}
 
 			// Check for filter (field:value or field:"quoted value")
-			const filterMatch = query.substring(i).match(/^(category|tag|account|counterparty):("([^"]+)"|(\S+))/i);
+			const filterMatch = query.substring(i).match(/^(category|tag|account|counterparty):("([^"]+)"|([^\s)]+))/i);
 			if (filterMatch) {
 				const field = filterMatch[1].toLowerCase() as 'category' | 'tag' | 'account' | 'counterparty';
 				let value = filterMatch[3] || filterMatch[4];

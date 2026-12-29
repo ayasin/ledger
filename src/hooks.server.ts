@@ -1,5 +1,5 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit';
-import { db } from '$lib/server/db';
+import { getDb } from '$lib/server/db';
 import { AuthService } from '$lib/server/services/auth';
 
 const PUBLIC_ROUTES = ['/api/auth/login', '/api/health'];
@@ -8,7 +8,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const startTime = Date.now();
 	const requestId = crypto.randomUUID();
 
-	event.locals.db = db;
+	event.locals.db = getDb();
 	event.locals.requestId = requestId;
 	event.locals.startTime = startTime;
 

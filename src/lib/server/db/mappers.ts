@@ -1,0 +1,214 @@
+import type {
+	Account,
+	AccountStatus,
+	AccountType,
+	Attachment,
+	Category,
+	Tag,
+	Transaction,
+	TransactionLine,
+	TransactionStatus,
+	User
+} from './schema';
+
+export interface UserRow {
+	id: number;
+	email: string;
+	password_hash: string;
+	name: string;
+	is_active: number;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface AccountRow {
+	id: number;
+	code: string;
+	name: string;
+	type: string;
+	description: string | null;
+	parent_id: number | null;
+	currency: string;
+	status: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface CategoryRow {
+	id: number;
+	name: string;
+	description: string | null;
+	type: string | null;
+	parent_id: number | null;
+	color: string | null;
+	budget_amount_cents: number | null;
+	status: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface TransactionRow {
+	id: number;
+	transaction_date: number;
+	posting_date: number | null;
+	account_id: number;
+	counterparty: string | null;
+	total_cents: number;
+	receipt_currency: string | null;
+	receipt_total_cents: number | null;
+	exchange_rate_thousandths: number | null;
+	reference: string | null;
+	memo: string | null;
+	status: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface TransactionLineRow {
+	id: number;
+	transaction_id: number;
+	category_id: number | null;
+	description: string | null;
+	amount_cents: number;
+	original_amount_cents: number | null;
+	original_currency: string | null;
+	exchange_rate_thousandths: number | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface TagRow {
+	id: number;
+	name: string;
+	color: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface AttachmentRow {
+	id: number;
+	transaction_id: number;
+	filename: string;
+	file_path: string;
+	file_size: number;
+	mime_type: string;
+	description: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export function toUnixSeconds(value: Date): number {
+	return Math.floor(value.getTime() / 1000);
+}
+
+export function toNullableUnixSeconds(value: Date | null | undefined): number | null {
+	return value === null || value === undefined ? null : toUnixSeconds(value);
+}
+
+export function fromUnixSeconds(value: number): Date {
+	return new Date(value * 1000);
+}
+
+export function fromNullableUnixSeconds(value: number | null): Date | null {
+	return value === null ? null : fromUnixSeconds(value);
+}
+
+export function mapUser(row: UserRow): User {
+	return {
+		id: row.id,
+		email: row.email,
+		password_hash: row.password_hash,
+		name: row.name,
+		is_active: Boolean(row.is_active),
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapAccount(row: AccountRow): Account {
+	return {
+		id: row.id,
+		code: row.code,
+		name: row.name,
+		type: row.type as AccountType,
+		description: row.description,
+		parent_id: row.parent_id,
+		currency: row.currency,
+		status: row.status as AccountStatus,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapCategory(row: CategoryRow): Category {
+	return {
+		id: row.id,
+		name: row.name,
+		description: row.description,
+		type: row.type as AccountType | null,
+		parent_id: row.parent_id,
+		color: row.color,
+		budget_amount_cents: row.budget_amount_cents,
+		status: row.status as AccountStatus,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapTransaction(row: TransactionRow): Transaction {
+	return {
+		id: row.id,
+		transaction_date: fromUnixSeconds(row.transaction_date),
+		posting_date: fromNullableUnixSeconds(row.posting_date),
+		account_id: row.account_id,
+		counterparty: row.counterparty,
+		total_cents: row.total_cents,
+		receipt_currency: row.receipt_currency,
+		receipt_total_cents: row.receipt_total_cents,
+		exchange_rate_thousandths: row.exchange_rate_thousandths,
+		reference: row.reference,
+		memo: row.memo,
+		status: row.status as TransactionStatus,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapTransactionLine(row: TransactionLineRow): TransactionLine {
+	return {
+		id: row.id,
+		transaction_id: row.transaction_id,
+		category_id: row.category_id,
+		description: row.description,
+		amount_cents: row.amount_cents,
+		original_amount_cents: row.original_amount_cents,
+		original_currency: row.original_currency,
+		exchange_rate_thousandths: row.exchange_rate_thousandths,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapTag(row: TagRow): Tag {
+	return {
+		id: row.id,
+		name: row.name,
+		color: row.color,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapAttachment(row: AttachmentRow): Attachment {
+	return {
+		id: row.id,
+		transaction_id: row.transaction_id,
+		filename: row.filename,
+		file_path: row.file_path,
+		file_size: row.file_size,
+		mime_type: row.mime_type,
+		description: row.description,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}

@@ -2,11 +2,9 @@
 
 import { createInterface } from 'readline/promises';
 import { stdin as input, stdout as output } from 'process';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
-import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
-import { eq } from 'drizzle-orm';
-import { users } from '../src/lib/server/db/schema.ts';
+import { getDb, closeDb } from '../src/lib/server/db/index.ts';
+import { mapUser, type UserRow } from '../src/lib/server/db/mappers.ts';
 import * as dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
@@ -18,9 +16,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 // Initialize database
-const dbPath = process.env.DATABASE_URL || './data/accounting.db';
-const sqlite = new Database(dbPath);
-const db = drizzle(sqlite);
+const db = getDb();
 
 const readline = createInterface({ input, output });
 
@@ -87,8 +83,8 @@ async function hashPassword(password: string): Promise<string> {
 }
 
 async function findUserByEmail(email: string) {
-	const result = await db.select().from(users).where(eq(users.email, email)).limit(1);
-	return result[0] || null;
+	const row = db.get<UserRow>('SELECT * FROM users WHERE email = ? LIMIT 1', [email]);
+	return row ? mapUser(row) : null;
 }
 
 async function addUser() {
@@ -128,17 +124,13 @@ async function addUser() {
 	// Hash password and create user
 	const passwordHash = await hashPassword(password);
 	try {
-		const result = await db
-			.insert(users)
-			.values({
-				email,
-				name,
-				password_hash: passwordHash,
-				is_active: true
-			})
-			.returning();
-
-		const user = result[0];
+		const row = db.get<UserRow>(
+			`INSERT INTO users (email, name, password_hash, is_active)
+			 VALUES (?, ?, ?, 1)
+			 RETURNING *`,
+			[email, name, passwordHash]
+		);
+		const user = mapUser(row!);
 
 		console.log(`\n✓ User created successfully!`);
 		console.log(`  ID: ${user.id}`);
@@ -183,13 +175,10 @@ async function changePassword() {
 	// Hash new password and update user
 	const passwordHash = await hashPassword(newPassword);
 
-	await db
-		.update(users)
-		.set({
-			password_hash: passwordHash,
-			updated_at: new Date()
-		})
-		.where(eq(users.id, user.id));
+	db.run(
+		'UPDATE users SET password_hash = ?, updated_at = unixepoch() WHERE id = ?',
+		[passwordHash, user.id]
+	);
 
 	console.log(`\n✓ Password changed successfully for ${user.email}`);
 }
@@ -239,7 +228,7 @@ async function main() {
 		process.exit(1);
 	} finally {
 		readline.close();
-		sqlite.close();
+		closeDb();
 		process.exit(0);
 	}
 }

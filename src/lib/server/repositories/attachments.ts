@@ -1,56 +1,55 @@
-import { eq } from 'drizzle-orm';
 import type { Database } from '$lib/server/db';
-import {
-	attachments,
-	type Attachment,
-	type NewAttachment
-} from '$lib/server/db/schema';
+import { mapAttachment, type AttachmentRow } from '$lib/server/db/mappers';
+import type { Attachment, NewAttachment } from '$lib/server/db/schema';
 
 export class AttachmentRepository {
 	constructor(private db: Database) {}
 
 	async findByTransactionId(transactionId: number): Promise<Attachment[]> {
 		return this.db
-			.select()
-			.from(attachments)
-			.where(eq(attachments.transaction_id, transactionId))
-			.all();
+			.all<AttachmentRow>(
+				'SELECT * FROM attachments WHERE transaction_id = ?',
+				[transactionId]
+			)
+			.map(mapAttachment);
 	}
 
 	async findById(id: number): Promise<Attachment | null> {
-		return this.db
-			.select()
-			.from(attachments)
-			.where(eq(attachments.id, id))
-			.limit(1)
-			.get() || null;
+		const row = this.db.get<AttachmentRow>(
+			'SELECT * FROM attachments WHERE id = ? LIMIT 1',
+			[id]
+		);
+		return row ? mapAttachment(row) : null;
 	}
 
 	async create(data: NewAttachment): Promise<Attachment> {
-		const [attachment] = this.db
-			.insert(attachments)
-			.values(data)
-			.returning()
-			.all();
-
-		return attachment;
+		const row = this.db.get<AttachmentRow>(
+			`INSERT INTO attachments
+			 (transaction_id, filename, file_path, file_size, mime_type, description)
+			 VALUES (?, ?, ?, ?, ?, ?)
+			 RETURNING *`,
+			[
+				data.transaction_id,
+				data.filename,
+				data.file_path,
+				data.file_size,
+				data.mime_type,
+				data.description ?? null
+			]
+		);
+		return mapAttachment(row!);
 	}
 
 	async delete(id: number): Promise<boolean> {
-		const result = this.db
-			.delete(attachments)
-			.where(eq(attachments.id, id))
-			.run();
-
+		const result = this.db.run('DELETE FROM attachments WHERE id = ?', [id]);
 		return result.changes > 0;
 	}
 
 	async deleteByTransactionId(transactionId: number): Promise<number> {
-		const result = this.db
-			.delete(attachments)
-			.where(eq(attachments.transaction_id, transactionId))
-			.run();
-
+		const result = this.db.run(
+			'DELETE FROM attachments WHERE transaction_id = ?',
+			[transactionId]
+		);
 		return result.changes;
 	}
 }

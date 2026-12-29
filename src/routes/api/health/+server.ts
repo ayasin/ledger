@@ -1,10 +1,9 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { sql } from 'drizzle-orm';
 
 export const GET: RequestHandler = async ({ locals }) => {
 	try {
-		await locals.db.run(sql`SELECT 1`);
+		locals.db.get('SELECT 1');
 
 		return json({
 			data: {

@@ -1,6 +1,6 @@
-import { eq, and, desc, asc, count, isNull } from 'drizzle-orm';
-import type { Database } from '$lib/server/db';
-import { accounts, type Account, type NewAccount } from '$lib/server/db/schema';
+import type { Database, QueryParams } from '$lib/server/db';
+import { mapAccount, type AccountRow } from '$lib/server/db/mappers';
+import type { Account, NewAccount } from '$lib/server/db/schema';
 import type { ListOptions } from '$lib/types/api';
 
 export interface AccountFilter extends ListOptions {
@@ -16,36 +16,40 @@ export class AccountRepository {
 		const { page = 1, limit = 50, sort = 'code', order = 'asc', type, status, parent_id } = filter;
 		const offset = (page - 1) * limit;
 
-		const conditions = [];
-		if (type) conditions.push(eq(accounts.type, type as any));
-		if (status) conditions.push(eq(accounts.status, status as any));
+		const conditions: string[] = [];
+		const params: QueryParams = [];
+		if (type) {
+			conditions.push('type = ?');
+			params.push(type);
+		}
+		if (status) {
+			conditions.push('status = ?');
+			params.push(status);
+		}
 		if (parent_id !== undefined) {
 			if (parent_id === null) {
-				conditions.push(isNull(accounts.parent_id));
+				conditions.push('parent_id IS NULL');
 			} else {
-				conditions.push(eq(accounts.parent_id, parent_id));
+				conditions.push('parent_id = ?');
+				params.push(parent_id);
 			}
 		}
 
-		const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+		const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+		const orderByColumn = sort === 'name' ? 'name' : 'code';
+		const orderDirection = order === 'desc' ? 'DESC' : 'ASC';
 
-		const orderByColumn = sort === 'name' ? accounts.name : accounts.code;
-		const orderFn = order === 'desc' ? desc : asc;
+		const rows = this.db.all<AccountRow>(
+			`SELECT * FROM accounts ${whereClause} ORDER BY ${orderByColumn} ${orderDirection} LIMIT ? OFFSET ?`,
+			[...params, limit, offset]
+		);
+		const items = rows.map(mapAccount);
 
-		const items = this.db
-			.select()
-			.from(accounts)
-			.where(whereClause)
-			.orderBy(orderFn(orderByColumn))
-			.limit(limit)
-			.offset(offset)
-			.all();
-
-		const [{ value: total }] = this.db
-			.select({ value: count() })
-			.from(accounts)
-			.where(whereClause)
-			.all();
+		const totalRow = this.db.get<{ value: number }>(
+			`SELECT COUNT(*) AS value FROM accounts ${whereClause}`,
+			params
+		);
+		const total = Number(totalRow?.value ?? 0);
 
 		return {
 			items,
@@ -59,34 +63,71 @@ export class AccountRepository {
 	}
 
 	async findById(id: number): Promise<Account | null> {
-		return this.db.select().from(accounts).where(eq(accounts.id, id)).limit(1).get() || null;
+		const row = this.db.get<AccountRow>('SELECT * FROM accounts WHERE id = ? LIMIT 1', [id]);
+		return row ? mapAccount(row) : null;
 	}
 
 	async findByCode(code: string): Promise<Account | null> {
-		return this.db.select().from(accounts).where(eq(accounts.code, code)).limit(1).get() || null;
+		const row = this.db.get<AccountRow>('SELECT * FROM accounts WHERE code = ? LIMIT 1', [code]);
+		return row ? mapAccount(row) : null;
 	}
 
 	async findByType(type: string): Promise<Account[]> {
-		return this.db.select().from(accounts).where(eq(accounts.type, type as any)).all();
+		return this.db
+			.all<AccountRow>('SELECT * FROM accounts WHERE type = ?', [type])
+			.map(mapAccount);
 	}
 
 	async create(data: NewAccount): Promise<Account> {
-		const [result] = this.db.insert(accounts).values(data).returning().all() as Account[];
-		return result;
+		const row = this.db.get<AccountRow>(
+			`INSERT INTO accounts (code, name, type, description, parent_id, currency, status)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 RETURNING *`,
+			[
+				data.code,
+				data.name,
+				data.type,
+				data.description ?? null,
+				data.parent_id ?? null,
+				data.currency ?? 'USD',
+				data.status ?? 'active'
+			]
+		);
+		return mapAccount(row!);
 	}
 
 	async update(id: number, data: Partial<NewAccount>): Promise<Account | null> {
-		const [result] = this.db
-			.update(accounts)
-			.set(data)
-			.where(eq(accounts.id, id))
-			.returning()
-			.all() as Account[];
-		return result || null;
+		const fields: Record<string, (value: any) => any> = {
+			code: (value) => value,
+			name: (value) => value,
+			type: (value) => value,
+			description: (value) => value ?? null,
+			parent_id: (value) => value ?? null,
+			currency: (value) => value,
+			status: (value) => value
+		};
+
+		const sets: string[] = [];
+		const params: QueryParams = [];
+		for (const [key, convert] of Object.entries(fields)) {
+			const value = (data as Record<string, any>)[key];
+			if (value !== undefined) {
+				sets.push(`${key} = ?`);
+				params.push(convert(value));
+			}
+		}
+		sets.push('updated_at = unixepoch()');
+		params.push(id);
+
+		const row = this.db.get<AccountRow>(
+			`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? RETURNING *`,
+			params
+		);
+		return row ? mapAccount(row) : null;
 	}
 
 	async delete(id: number): Promise<boolean> {
-		const result = this.db.delete(accounts).where(eq(accounts.id, id)).run();
+		const result = this.db.run('DELETE FROM accounts WHERE id = ?', [id]);
 		return result.changes > 0;
 	}
 }
