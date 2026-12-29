@@ -113,11 +113,11 @@ describe('runMigrations', () => {
 		delete process.env.MIGRATIONS_DIR;
 	});
 
-	it('applies the bundled initial migration once', () => {
+	it('applies the bundled migrations once', () => {
 		const db = new Database(':memory:');
 		try {
 			const applied = runMigrations(db, resolve(process.cwd(), 'migrations'));
-			expect(applied).toEqual(['0001_initial.sql']);
+			expect(applied).toEqual(['0001_initial.sql', '0002_ai_settings.sql']);
 			expect(runMigrations(db, resolve(process.cwd(), 'migrations'))).toEqual([]);
 			const tables = db
 				.all<{ name: string }>(
@@ -128,6 +128,7 @@ describe('runMigrations', () => {
 				expect.arrayContaining([
 					'_migrations',
 					'accounts',
+					'ai_settings',
 					'attachments',
 					'categories',
 					'tags',
@@ -139,7 +140,8 @@ describe('runMigrations', () => {
 			);
 			expect(
 				db.all<{ name: string }>('SELECT name FROM _migrations ORDER BY name')
-			).toEqual([{ name: '0001_initial.sql' }]);
+			).toEqual([{ name: '0001_initial.sql' }, { name: '0002_ai_settings.sql' }]);
+			expect(db.get<{ id: number }>('SELECT id FROM ai_settings')).toEqual({ id: 1 });
 		} finally {
 			db.close();
 		}
@@ -152,7 +154,8 @@ describe('runMigrations', () => {
 			const initial = readFileSync(resolve(process.cwd(), 'migrations/0001_initial.sql'), 'utf8');
 			db.exec(initial);
 			const applied = runMigrations(db, resolve(process.cwd(), 'migrations'));
-			expect(applied).toEqual(['0001_initial.sql']);
+			expect(applied).toEqual(['0001_initial.sql', '0002_ai_settings.sql']);
+			expect(db.get<{ id: number }>('SELECT id FROM ai_settings')).toEqual({ id: 1 });
 		} finally {
 			db.close();
 		}

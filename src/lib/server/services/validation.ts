@@ -161,3 +161,25 @@ export const createUserSchema = z.object({
 	password: z.string().min(8),
 	name: z.string().min(1).max(255)
 });
+
+// AI settings validation schemas
+const httpUrlSchema = z
+	.string()
+	.trim()
+	.min(1)
+	.max(2048)
+	.url()
+	.refine((value) => value.startsWith('http://') || value.startsWith('https://'), {
+		message: 'Base URL must start with http:// or https://'
+	});
+
+export const updateAiSettingsSchema = z
+	.object({
+		enabled: z.boolean(),
+		baseUrl: httpUrlSchema,
+		model: z.string().trim().max(200)
+	})
+	.refine((data) => !data.enabled || data.model.length > 0, {
+		message: 'Model is required when AI is enabled',
+		path: ['model']
+	});

@@ -36,6 +36,15 @@ export interface NewUser {
 	updated_at?: Date;
 }
 
+export interface AiSettings {
+	id: number;
+	enabled: boolean;
+	base_url: string;
+	model: string;
+	created_at: Date;
+	updated_at: Date;
+}
+
 export interface Account {
 	id: number;
 	code: string;

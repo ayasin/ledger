@@ -87,6 +87,7 @@ tests/                      Vitest tests + helpers
 - `tags` / `transaction_tags` — flexible tagging
 - `attachments` — receipt metadata (files on disk under `UPLOAD_DIR`, default `./data/uploads`)
 - `users` — auth users (`is_active`, bcrypt hash)
+- `ai_settings` — single-row AI provider configuration (`enabled`, `base_url`, `model`)
 
 ## API Conventions
 
@@ -110,6 +111,7 @@ Endpoints live under `src/routes/api/`:
 - `PUT /api/transactions/[id]/tags`
 - `/api/transactions/[id]/attachments`, `/api/attachments`, `/api/attachments/[id]`
 - `POST /api/transactions/import`
+- `GET/PUT /api/settings/ai` and `POST /api/settings/ai/test` — authenticated AI provider settings (OpenAI-compatible endpoint, model, optional API key) and connection test
 
 Validation schemas are in `src/lib/server/services/validation.ts`. All route handlers catch `ZodError` and return `400` with message `Validation failed` or `Invalid query parameters`; missing records return `404`; unexpected errors return `500`.
 
@@ -124,6 +126,15 @@ Line-level: `amount_cents` (base), `original_amount_cents`, `original_currency`,
 
 If any multi-currency field is present, all required fields must be present. For multi-currency transactions, line amounts sum to `receipt_total_cents`; otherwise they sum to `total_cents`. Helpers: `AccountingService.calculateExchangeRate()` and `convertCurrency()`.
 
+## AI Configuration
+
+- The Settings page (`/settings`) uses an OpenAI-compatible API; local Ollama default base URL is `http://localhost:11434/v1`, model e.g. `llama3.1`.
+- Settings stored in DB (`ai_settings` row `id = 1`): `enabled`, `base_url`, `model`. `AiSettingsService` normalizes base URLs (appends `/v1` when path is empty).
+- **API key is env-only:** `AI_API_KEY` is read at runtime via `getAiApiKey()` in `src/lib/server/env.ts` and sent as `Authorization: Bearer <key>` when non-empty. It is optional for local Ollama. The API returns only `hasApiKey` (boolean status); the key is never stored in the DB or returned. Restart the app after changing it.
+- `AiService` (`src/lib/server/services/ai.ts`) is the entry point for future AI features: `listModels()`, `chatCompletion(messages, options)`, `testConnection()`. It reads settings from the DB, uses `fetch` with a 30s default timeout, and throws `AiConfigError` (config/disabled) or `AiProviderError` (network/provider errors).
+- Settings endpoints are available to any authenticated user (all current users share full access; there is no role system).
+- Tests mock `fetch` and use `AiSettingsService`/`AiService` against a test DB; keep API keys out of logs and API responses.
+
 ## Testing
 
 - **Runner:** Vitest (`vitest.config.ts`), Node environment, setup in `tests/setup.ts` (sets test JWT secret and `DATABASE_URL=:memory:`).
@@ -133,13 +144,14 @@ If any multi-currency field is present, all required fields must be present. For
   - `tests/helpers/seed.ts` — repository-based fixtures.
 - **Layout:** `tests/unit/`, `tests/repositories/`, `tests/api/`, `tests/scripts/`, `tests/db/`, `tests/hooks.test.ts`.
 - **Conventions:** Create a fresh test DB per test (`beforeEach`/`afterEach`), clean temp dirs, and exercise both success and error paths. For upload tests set `process.env.UPLOAD_DIR` to a temp directory. For route tests pass `db: null` or a throwing fake to cover 500 paths.
-- Current suite is ~195 tests with very high backend coverage; preserve or extend it when changing behavior.
+- Current suite is 230 tests with very high backend coverage; preserve or extend it when changing behavior.
 
 ## Environment
 
 `.env` (see `.env.example`):
 - `DATABASE_URL` (default `./data/accounting.db`)
 - `JWT_SECRET` (**required, min 32 chars**), `JWT_EXPIRES_IN` (default `7d`)
+- `AI_API_KEY` (optional; sent as Bearer token to the configured OpenAI-compatible AI provider)
 - `UPLOAD_DIR` (optional, default `./data/uploads`)
 - Backup: `BACKUP_DIR`, `BACKUP_MAX_BACKUPS`, `BACKUP_SCHEDULE`, `BACKUP_ON_START`
 - S3: `S3_REGION`, `S3_BUCKET`, `S3_PREFIX`, `S3_ENDPOINT`, `S3_MAX_BACKUPS`

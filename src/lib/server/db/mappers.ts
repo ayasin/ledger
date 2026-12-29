@@ -2,6 +2,7 @@ import type {
 	Account,
 	AccountStatus,
 	AccountType,
+	AiSettings,
 	Attachment,
 	Category,
 	Tag,
@@ -93,6 +94,15 @@ export interface AttachmentRow {
 	file_size: number;
 	mime_type: string;
 	description: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface AiSettingsRow {
+	id: number;
+	enabled: number;
+	base_url: string;
+	model: string;
 	created_at: number;
 	updated_at: number;
 }
@@ -208,6 +218,17 @@ export function mapAttachment(row: AttachmentRow): Attachment {
 		file_size: row.file_size,
 		mime_type: row.mime_type,
 		description: row.description,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapAiSettings(row: AiSettingsRow): AiSettings {
+	return {
+		id: row.id,
+		enabled: Boolean(row.enabled),
+		base_url: row.base_url,
+		model: row.model,
 		created_at: fromUnixSeconds(row.created_at),
 		updated_at: fromUnixSeconds(row.updated_at)
 	};

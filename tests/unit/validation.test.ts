@@ -12,6 +12,7 @@ import {
 	transactionFilterSchema,
 	transactionLineSchema,
 	updateAccountSchema,
+	updateAiSettingsSchema,
 	updateCategorySchema,
 	updateTagSchema,
 	updateTransactionSchema
@@ -247,6 +248,39 @@ describe('validation schemas', () => {
 				}).success
 			).toBe(true);
 			expect(createUserSchema.safeParse({ email: 'user@example.com', password: 'password123', name: '' }).success).toBe(false);
+		});
+	});
+
+	describe('AI settings', () => {
+		it('accepts valid AI settings and trims fields', () => {
+			expect(
+				updateAiSettingsSchema.parse({
+					enabled: true,
+					baseUrl: ' http://localhost:11434/v1 ',
+					model: ' llama3.1 '
+				})
+			).toEqual({
+				enabled: true,
+				baseUrl: 'http://localhost:11434/v1',
+				model: 'llama3.1'
+			});
+			expect(
+				updateAiSettingsSchema.safeParse({
+					enabled: false,
+					baseUrl: 'https://example.com/v1',
+					model: ''
+				}).success
+			).toBe(true);
+		});
+
+		it.each([
+			[{ enabled: true, baseUrl: 'http://localhost:11434/v1', model: '' }],
+			[{ enabled: 'yes', baseUrl: 'http://localhost:11434/v1', model: 'x' }],
+			[{ enabled: true, baseUrl: 'not-a-url', model: 'x' }],
+			[{ enabled: true, baseUrl: 'ftp://example.com', model: 'x' }],
+			[{ enabled: false, baseUrl: 'http://localhost/v1', model: 'x'.repeat(201) }]
+		])('rejects invalid AI settings payload %j', (payload) => {
+			expect(updateAiSettingsSchema.safeParse(payload).success).toBe(false);
 		});
 	});
 
