@@ -85,9 +85,12 @@ tests/                      Vitest tests + helpers
 - `transaction_lines` — line items with `amount_cents` and optional original currency fields
 - `categories` — hierarchical categories
 - `tags` / `transaction_tags` — flexible tagging
-- `attachments` — receipt metadata (files on disk under `UPLOAD_DIR`, default `./data/uploads`)
+- `attachments` — receipt/document metadata (files on disk under `UPLOAD_DIR`, default `./data/uploads`)
 - `users` — auth users (`is_active`, bcrypt hash)
 - `ai_settings` — single-row AI provider configuration (`enabled`, `base_url`, `model`)
+- `receipts` — durable receipt upload/staging records (`extracted_json`, `matches_json`, `status`, `matched_transaction_id`)
+- `ai_transaction_analyses` — durable enrichment queue + review suggestions (`suggestions_json`, `attempts`, retry fields)
+- `transaction_links` — accepted related-transaction associations (`fee_for`, `refund_for`, `transfer_pair`, `other`)
 
 ## API Conventions
 
@@ -110,8 +113,11 @@ Endpoints live under `src/routes/api/`:
 - CRUD: `/api/accounts`, `/api/categories`, `/api/tags`, `/api/transactions`
 - `PUT /api/transactions/[id]/tags`
 - `/api/transactions/[id]/attachments`, `/api/attachments`, `/api/attachments/[id]`
-- `POST /api/transactions/import`
+- `POST /api/transactions/import` — accepts optional `enrichWithAi`; queues enrichment without blocking import
 - `GET/PUT /api/settings/ai` and `POST /api/settings/ai/test` — authenticated AI provider settings (OpenAI-compatible endpoint, model, optional API key) and connection test
+- `/api/receipts` + `/api/receipts/[id]` (`file`, `analyze`, `confirm`, `create-transaction`) — receipt upload, vision extraction, deterministic matching, attach/create flows
+- `/api/ai/reviews`, `/api/ai/reviews/[id]/accept|reject` — per-suggestion review actions
+- `/api/ai/enrichment/status` and `/api/ai/enrichment/process` — queue status and worker trigger/retry
 
 Validation schemas are in `src/lib/server/services/validation.ts`. All route handlers catch `ZodError` and return `400` with message `Validation failed` or `Invalid query parameters`; missing records return `404`; unexpected errors return `500`.
 
@@ -133,6 +139,9 @@ If any multi-currency field is present, all required fields must be present. For
 - **API key is env-only:** `AI_API_KEY` is read at runtime via `getAiApiKey()` in `src/lib/server/env.ts` and sent as `Authorization: Bearer <key>` when non-empty. It is required for Ollama Cloud and optional for local Ollama. The API returns only `hasApiKey` (boolean status); the key is never stored in the DB or returned. Restart the app after changing it.
 - `AiService` (`src/lib/server/services/ai.ts`) is the entry point for future AI features: `listModels()`, `chatCompletion(messages, options)`, `testConnection()`. It reads settings from the DB, uses `fetch` with a 30s default timeout, and throws `AiConfigError` (config/disabled) or `AiProviderError` (network/provider errors).
 - Settings endpoints are available to any authenticated user (all current users share full access; there is no role system).
+- **Receipt workflow:** `ReceiptExtractionService` (vision final tool `submit_receipt_extraction`) + `ReceiptMatchingService` (deterministic ±10 day/top-10/tolerance max($2,2%), account code last-4 except 1000–1003, attachment penalty). `/receipts` UI attaches to a match or creates a prefilled transaction (sequential create then attach; partial failure retry). Confirmed receipts remain durable; attachments sharing a receipt file must not unlink it.
+- **Statement enrichment:** CSV import queues `ai_transaction_analyses`; in-process singleton worker + DB queue processes batches (up to 20) with stale-claim recovery/retries. Deterministic services: `PatternService`, `ExchangeRateService` (same-account/same-day rate evidence only), `MultiCurrencyValidationService`, `FeeAssociationService` (±14 days, same/cross-account Wise candidates, top 10). AI final tool `submit_transaction_enrichment`; strict tool-call validation with one corrective retry.
+- **Auto-apply:** confidence ≥0.85 for missing line categories, additive existing tags, and validated `fee_for` links; new tags/conflicts review-only; inferred multi-currency auto-applies only with consistent same-account/same-day rate evidence, confidence ≥0.90, exact reconciliation, marked `estimated`. Review UI (`/review`) supports per-suggestion accept/reject.
 - Tests mock `fetch` and use `AiSettingsService`/`AiService` against a test DB; keep API keys out of logs and API responses.
 
 ## Testing
@@ -144,7 +153,7 @@ If any multi-currency field is present, all required fields must be present. For
   - `tests/helpers/seed.ts` — repository-based fixtures.
 - **Layout:** `tests/unit/`, `tests/repositories/`, `tests/api/`, `tests/scripts/`, `tests/db/`, `tests/hooks.test.ts`.
 - **Conventions:** Create a fresh test DB per test (`beforeEach`/`afterEach`), clean temp dirs, and exercise both success and error paths. For upload tests set `process.env.UPLOAD_DIR` to a temp directory. For route tests pass `db: null` or a throwing fake to cover 500 paths.
-- Current suite is 230 tests with very high backend coverage; preserve or extend it when changing behavior.
+- Current suite is 293 tests with very high backend coverage (99.5% statements, 99.6% lines, 100% functions, 91.1% branches); preserve or extend it when changing behavior.
 
 ## Environment
 
@@ -170,6 +179,7 @@ If any multi-currency field is present, all required fields must be present. For
 - Svelte 5 runes: `$props()`, `$state()`, `{@render children()}`.
 - Use `$lib` alias; API/database types live in `src/lib/types/`.
 - `src/routes/` uses SvelteKit file-based routing; pages fetch `/api/*` endpoints.
+- `/receipts` handles receipt upload/extraction/matching/attach/create; `/review` handles AI enrichment suggestions; `/settings` configures the AI provider.
 
 ## Pitfalls
 

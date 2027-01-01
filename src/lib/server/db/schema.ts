@@ -196,3 +196,81 @@ export interface NewAttachment {
 	created_at?: Date;
 	updated_at?: Date;
 }
+
+export const receiptStatuses = ['uploaded', 'analyzed', 'confirmed', 'failed'] as const;
+export type ReceiptStatus = (typeof receiptStatuses)[number];
+
+export interface Receipt {
+	id: number;
+	filename: string;
+	file_path: string;
+	mime_type: string;
+	file_size: number;
+	status: ReceiptStatus;
+	extracted_json: string | null;
+	matches_json: string | null;
+	matched_transaction_id: number | null;
+	error: string | null;
+	created_at: Date;
+	updated_at: Date;
+}
+
+export interface NewReceipt {
+	id?: number;
+	filename: string;
+	file_path: string;
+	mime_type: string;
+	file_size: number;
+	status?: ReceiptStatus;
+	extracted_json?: string | null;
+	matches_json?: string | null;
+	matched_transaction_id?: number | null;
+	error?: string | null;
+	created_at?: Date;
+	updated_at?: Date;
+}
+
+export const aiAnalysisStatuses = ['pending', 'processing', 'complete', 'failed'] as const;
+export type AiAnalysisStatus = (typeof aiAnalysisStatuses)[number];
+
+export interface AiTransactionAnalysis {
+	id: number;
+	transaction_id: number;
+	status: AiAnalysisStatus;
+	suggestions_json: string | null;
+	model: string | null;
+	error: string | null;
+	attempts: number;
+	processing_started_at: Date | null;
+	next_attempt_at: Date | null;
+	created_at: Date;
+	updated_at: Date;
+}
+
+export const transactionLinkRelationships = [
+	'fee_for',
+	'refund_for',
+	'transfer_pair',
+	'other'
+] as const;
+export type TransactionLinkRelationship = (typeof transactionLinkRelationships)[number];
+
+export interface TransactionLink {
+	id: number;
+	transaction_id: number;
+	related_transaction_id: number;
+	relationship: TransactionLinkRelationship;
+	source: 'ai' | 'manual';
+	created_at: Date;
+	updated_at: Date;
+}
+
+export interface NewTransactionLink {
+	id?: number;
+	transaction_id: number;
+	related_transaction_id: number;
+	relationship: TransactionLinkRelationship;
+	source?: 'ai' | 'manual';
+	created_at?: Date;
+	updated_at?: Date;
+}

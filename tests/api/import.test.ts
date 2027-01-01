@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST as importTransactions } from '../../src/routes/api/transactions/import/+server';
 import { TransactionRepository } from '../../src/lib/server/repositories/transactions';
 import { callHandler, readJson } from '../helpers/api';
@@ -22,6 +22,7 @@ describe('POST /api/transactions/import', () => {
 
 	afterEach(() => {
 		testDb.close();
+		vi.unstubAllGlobals();
 	});
 
 	const mapping = {
@@ -185,6 +186,121 @@ describe('POST /api/transactions/import', () => {
 		expect(items.map((t) => t.total_cents).sort((a, b) => a - b)).toEqual([-1234, 500]);
 		const years = items.map((t) => t.transaction_date.getFullYear());
 		expect(years).toEqual([2025, 2025]);
+	});
+
+	it('queues AI enrichment for imported transactions without blocking import', async () => {
+		const { AiSettingsRepository } = await import('../../src/lib/server/repositories/ai-settings');
+		const { AiTransactionAnalysisRepository } = await import(
+			'../../src/lib/server/repositories/ai-analyses'
+		);
+		await new AiSettingsRepository(testDb.db).update({
+			enabled: true,
+			base_url: 'https://ollama.com/v1',
+			model: 'deepseek-v4.1-flash:1214'
+		});
+		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('provider down')));
+		const response = await callHandler({
+			handler: importTransactions,
+			db: testDb.db,
+			method: 'POST',
+			body: {
+				accountId,
+				columnMapping: { '0': 'date', '1': 'amount' },
+				hasHeader: false,
+				enrichWithAi: true,
+				rows: [
+					['2025-01-15', '10'],
+					['2025-01-16', '20']
+				]
+			}
+		});
+		expect(response.status).toBe(200);
+		const body = await readJson(response);
+		expect(body.data).toMatchObject({ success: 2, failed: 0, queued: 2 });
+		expect(body.data.transactionIds).toHaveLength(2);
+		const analyses = await new AiTransactionAnalysisRepository(testDb.db).findAll();
+		expect(analyses).toHaveLength(2);
+		// Let the in-process worker record the provider failure.
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const updated = await new AiTransactionAnalysisRepository(testDb.db).findAll();
+		expect(updated.every((analysis: any) => analysis.status === 'pending' || analysis.status === 'failed')).toBe(true);
+		vi.unstubAllGlobals();
+	});
+
+	it('skips AI queueing when disabled by request even if AI is enabled', async () => {
+		const { AiSettingsRepository } = await import('../../src/lib/server/repositories/ai-settings');
+		await new AiSettingsRepository(testDb.db).update({
+			enabled: true,
+			base_url: 'https://ollama.com/v1',
+			model: 'deepseek-v4.1-flash:1214'
+		});
+		const response = await callHandler({
+			handler: importTransactions,
+			db: testDb.db,
+			method: 'POST',
+			body: {
+				accountId,
+				columnMapping: { '0': 'date', '1': 'amount' },
+				hasHeader: false,
+				enrichWithAi: false,
+				rows: [['2025-01-15', '10']]
+			}
+		});
+		expect(response.status).toBe(200);
+		expect((await readJson(response)).data).toMatchObject({ queued: 0 });
+		const { AiTransactionAnalysisRepository } = await import(
+			'../../src/lib/server/repositories/ai-analyses'
+		);
+		expect(await new AiTransactionAnalysisRepository(testDb.db).findAll()).toEqual([]);
+	});
+
+	it('still succeeds when AI settings lookup or queue enqueue fails', async () => {
+		// Missing ai_settings table exercises the settings lookup failure path.
+		testDb.db.exec('DROP TABLE ai_settings');
+		const response = await callHandler({
+			handler: importTransactions,
+			db: testDb.db,
+			method: 'POST',
+			body: {
+				accountId,
+				columnMapping: { '0': 'date', '1': 'amount' },
+				hasHeader: false,
+				rows: [['2025-01-15', '10']]
+			}
+		});
+		expect(response.status).toBe(200);
+		expect((await readJson(response)).data).toMatchObject({ success: 1, queued: 0 });
+
+		// Recreate a minimal settings row and force queue insert failure via trigger.
+		testDb.db.exec(`
+			CREATE TABLE ai_settings (
+				id integer PRIMARY KEY NOT NULL CHECK (id = 1),
+				enabled integer DEFAULT 0 NOT NULL,
+				base_url text DEFAULT 'https://ollama.com/v1' NOT NULL,
+				model text DEFAULT '' NOT NULL,
+				created_at integer DEFAULT (unixepoch()) NOT NULL,
+				updated_at integer DEFAULT (unixepoch()) NOT NULL
+			);
+			INSERT INTO ai_settings (id, enabled, base_url, model) VALUES (1, 1, 'https://ollama.com/v1', 'm');
+			CREATE TRIGGER fail_ai_queue BEFORE INSERT ON ai_transaction_analyses
+			BEGIN
+				SELECT RAISE(ABORT, 'queue unavailable');
+			END;
+		`);
+		const second = await callHandler({
+			handler: importTransactions,
+			db: testDb.db,
+			method: 'POST',
+			body: {
+				accountId,
+				columnMapping: { '0': 'date', '1': 'amount' },
+				hasHeader: false,
+				enrichWithAi: true,
+				rows: [['2025-01-16', '20']]
+			}
+		});
+		expect(second.status).toBe(200);
+		expect((await readJson(second)).data).toMatchObject({ success: 1, queued: 0 });
 	});
 
 	it('handles header rows by importing them as regular rows when hasHeader is ignored', async () => {

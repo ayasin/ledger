@@ -193,6 +193,37 @@ describe('attachments API', () => {
 		expect(invalidId.status).toBe(404);
 	});
 
+	it('does not unlink a file still referenced by a receipt record', async () => {
+		const { ReceiptRepository } = await import('../../src/lib/server/repositories/receipts');
+		const upload = await callHandler({
+			handler: uploadAttachment,
+			db: testDb.db,
+			method: 'POST',
+			request: new Request('http://localhost/api/attachments', {
+				method: 'POST',
+				body: uploadForm()
+			})
+		});
+		const attachment = (await readJson(upload)).data;
+		await new ReceiptRepository(testDb.db).create({
+			filename: 'receipt.pdf',
+			file_path: attachment.file_path,
+			mime_type: 'application/pdf',
+			file_size: 16,
+			status: 'confirmed',
+			matched_transaction_id: transactionId
+		});
+		const response = await callHandler({
+			handler: deleteAttachment,
+			db: testDb.db,
+			params: { id: String(attachment.id) },
+			method: 'DELETE'
+		});
+		expect(response.status).toBe(200);
+		expect(existsSync(attachment.file_path)).toBe(true);
+		expect(await new AttachmentRepository(testDb.db).findById(attachment.id)).toBeNull();
+	});
+
 	it('deletes attachment files and records', async () => {
 		const upload = await callHandler({
 			handler: uploadAttachment,

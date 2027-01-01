@@ -232,9 +232,12 @@
 			}
 
 			const result = await response.json();
-			const { success, failed, errors } = result.data;
+			const { success, failed, errors, queued } = result.data;
 
 			let message = `Import completed!\nSuccessful: ${success}\nFailed: ${failed}`;
+			if (queued > 0) {
+				message += `\nQueued for AI enrichment: ${queued}`;
+			}
 			if (errors.length > 0) {
 				message += '\n\nErrors:\n' + errors.slice(0, 10).join('\n');
 				if (errors.length > 10) {

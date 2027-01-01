@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { AttachmentRepository } from '$lib/server/repositories/attachments';
+import { ReceiptRepository } from '$lib/server/repositories/receipts';
 import { unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
@@ -74,8 +75,10 @@ export const DELETE: RequestHandler = async ({ params, locals }) => {
 			);
 		}
 
-		// Delete file from disk
-		if (existsSync(attachment.file_path)) {
+		// Delete file from disk unless a receipt record still references it.
+		const receiptRepo = new ReceiptRepository(locals.db);
+		const receiptReferences = await receiptRepo.countByFilePath(attachment.file_path);
+		if (receiptReferences === 0 && existsSync(attachment.file_path)) {
 			await unlink(attachment.file_path);
 		}
 

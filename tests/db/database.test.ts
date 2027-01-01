@@ -117,7 +117,11 @@ describe('runMigrations', () => {
 		const db = new Database(':memory:');
 		try {
 			const applied = runMigrations(db, resolve(process.cwd(), 'migrations'));
-			expect(applied).toEqual(['0001_initial.sql', '0002_ai_settings.sql']);
+			expect(applied).toEqual([
+				'0001_initial.sql',
+				'0002_ai_settings.sql',
+				'0003_ai_agents.sql'
+			]);
 			expect(runMigrations(db, resolve(process.cwd(), 'migrations'))).toEqual([]);
 			const tables = db
 				.all<{ name: string }>(
@@ -129,10 +133,13 @@ describe('runMigrations', () => {
 					'_migrations',
 					'accounts',
 					'ai_settings',
+					'ai_transaction_analyses',
 					'attachments',
 					'categories',
+					'receipts',
 					'tags',
 					'transaction_lines',
+					'transaction_links',
 					'transaction_tags',
 					'transactions',
 					'users'
@@ -140,7 +147,11 @@ describe('runMigrations', () => {
 			);
 			expect(
 				db.all<{ name: string }>('SELECT name FROM _migrations ORDER BY name')
-			).toEqual([{ name: '0001_initial.sql' }, { name: '0002_ai_settings.sql' }]);
+			).toEqual([
+				{ name: '0001_initial.sql' },
+				{ name: '0002_ai_settings.sql' },
+				{ name: '0003_ai_agents.sql' }
+			]);
 			expect(db.get<{ id: number }>('SELECT id FROM ai_settings')).toEqual({ id: 1 });
 		} finally {
 			db.close();
@@ -154,7 +165,11 @@ describe('runMigrations', () => {
 			const initial = readFileSync(resolve(process.cwd(), 'migrations/0001_initial.sql'), 'utf8');
 			db.exec(initial);
 			const applied = runMigrations(db, resolve(process.cwd(), 'migrations'));
-			expect(applied).toEqual(['0001_initial.sql', '0002_ai_settings.sql']);
+			expect(applied).toEqual([
+				'0001_initial.sql',
+				'0002_ai_settings.sql',
+				'0003_ai_agents.sql'
+			]);
 			expect(db.get<{ id: number }>('SELECT id FROM ai_settings')).toEqual({ id: 1 });
 		} finally {
 			db.close();

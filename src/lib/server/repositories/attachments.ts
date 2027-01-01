@@ -5,6 +5,14 @@ import type { Attachment, NewAttachment } from '$lib/server/db/schema';
 export class AttachmentRepository {
 	constructor(private db: Database) {}
 
+	async countByFilePath(filePath: string): Promise<number> {
+		const row = this.db.get<{ value: number }>(
+			'SELECT COUNT(*) AS value FROM attachments WHERE file_path = ?',
+			[filePath]
+		);
+		return Number(row?.value ?? 0);
+	}
+
 	async findByTransactionId(transactionId: number): Promise<Attachment[]> {
 		return this.db
 			.all<AttachmentRow>(

@@ -1,9 +1,43 @@
 import type { Database } from '$lib/server/db';
-import { AiSettingsError, AiSettingsService } from '$lib/server/services/ai-settings';
+import { AiSettingsService } from '$lib/server/services/ai-settings';
+import type { ZodType } from 'zod';
+
+export interface ChatContentPartText {
+	type: 'text';
+	text: string;
+}
+
+export interface ChatContentPartImage {
+	type: 'image_url';
+	image_url: { url: string };
+}
+
+export type ChatContentPart = ChatContentPartText | ChatContentPartImage;
+
+export interface ToolCall {
+	id: string;
+	type: 'function';
+	function: {
+		name: string;
+		arguments: string;
+	};
+}
 
 export interface ChatMessage {
-	role: 'system' | 'user' | 'assistant';
-	content: string;
+	role: 'system' | 'user' | 'assistant' | 'tool';
+	content: string | ChatContentPart[] | null;
+	tool_calls?: ToolCall[];
+	tool_call_id?: string;
+	name?: string;
+}
+
+export interface ToolDefinition {
+	type: 'function';
+	function: {
+		name: string;
+		description: string;
+		parameters: Record<string, unknown>;
+	};
 }
 
 export interface ChatCompletionOptions {
@@ -11,6 +45,25 @@ export interface ChatCompletionOptions {
 	temperature?: number;
 	maxTokens?: number;
 	timeoutMs?: number;
+	tools?: ToolDefinition[];
+}
+
+export interface StructuredToolCallOptions<T> {
+	systemPrompt: string;
+	userContent: string | ChatContentPart[];
+	tool: ToolDefinition;
+	schema: ZodType<T>;
+	maxRetries?: number;
+	model?: string;
+	temperature?: number;
+	maxTokens?: number;
+	timeoutMs?: number;
+	capability?: 'vision' | 'tools' | 'none';
+}
+
+export interface StructuredToolCallResult<T> {
+	data: T;
+	model: string;
 }
 
 export interface TestConnectionResult {
@@ -37,28 +90,44 @@ export class AiProviderError extends Error {
 	}
 }
 
+export class StructuredOutputError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'StructuredOutputError';
+	}
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+function mapCapabilityError(error: unknown, capability: 'vision' | 'tools' | 'none'): never {
+	if (error instanceof AiProviderError && capability !== 'none') {
+		const message = error.message.toLowerCase();
+		if (capability === 'vision' && /(image|vision|multimodal|content part)/.test(message)) {
+			throw new AiConfigError(
+				'The configured AI model does not support image input. Configure a vision-capable model in Settings.'
+			);
+		}
+		if (capability === 'tools' && /(tool|function call|function_calling|tool_calls)/.test(message)) {
+			throw new AiConfigError(
+				'The configured AI model does not support tool calling. Configure a tool-capable model in Settings.'
+			);
+		}
+	}
+	throw error;
+}
 
 export class AiService {
 	private settingsService: AiSettingsService;
 
 	constructor(
-		db: Database,
+		private db: Database,
 		private fetchFn: typeof fetch = fetch
 	) {
 		this.settingsService = new AiSettingsService(db);
 	}
 
 	private async requireConfig() {
-		let settings;
-		try {
-			settings = await this.settingsService.getResolvedSettings();
-		} catch (error) {
-			if (error instanceof AiSettingsError) {
-				throw new AiConfigError(error.message);
-			}
-			throw error;
-		}
+		const settings = await this.settingsService.getResolvedSettings();
 		if (!settings.enabled) {
 			throw new AiConfigError('AI features are disabled. Enable them in Settings.');
 		}
@@ -140,6 +209,7 @@ export class AiService {
 		};
 		if (options.temperature !== undefined) payload.temperature = options.temperature;
 		if (options.maxTokens !== undefined) payload.max_tokens = options.maxTokens;
+		if (options.tools && options.tools.length > 0) payload.tools = options.tools;
 
 		return this.requestJson(
 			'/chat/completions',
@@ -151,6 +221,82 @@ export class AiService {
 			config,
 			options.timeoutMs
 		);
+	}
+
+	/**
+	 * Requests a single structured response via a final tool call.
+	 * Ollama Cloud does not support response_format JSON schema, so tool calling is our
+	 * structured-output mechanism. Invalid output gets one corrective retry.
+	 */
+	async requestStructured<T>(
+		options: StructuredToolCallOptions<T>
+	): Promise<StructuredToolCallResult<T>> {
+		const config = await this.requireConfig();
+		const model = options.model || config.model;
+		const maxRetries = options.maxRetries ?? 1;
+		const messages: ChatMessage[] = [
+			{ role: 'system', content: options.systemPrompt },
+			{ role: 'user', content: options.userContent }
+		];
+		let lastError = 'No tool call returned';
+
+		for (let attempt = 0; attempt <= maxRetries; attempt++) {
+			let response: any;
+			try {
+				response = await this.chatCompletion(messages, {
+					model,
+					temperature: options.temperature,
+					maxTokens: options.maxTokens,
+					timeoutMs: options.timeoutMs,
+					tools: [options.tool]
+				});
+			} catch (error) {
+				mapCapabilityError(error, options.capability ?? 'tools');
+			}
+
+			const assistantMessage = response?.choices?.[0]?.message;
+			const toolCalls: ToolCall[] = Array.isArray(assistantMessage?.tool_calls)
+				? assistantMessage.tool_calls
+				: [];
+			const toolCall = toolCalls.find(
+				(call) => call?.function?.name === options.tool.function.name
+			);
+
+			if (!toolCall) {
+				lastError = `Expected tool call '${options.tool.function.name}' but none was returned`;
+			} else {
+				let parsedArgs: unknown;
+				try {
+					parsedArgs = JSON.parse(toolCall.function.arguments || '');
+				} catch {
+					lastError = 'Tool call arguments were not valid JSON';
+					parsedArgs = undefined;
+				}
+				if (parsedArgs !== undefined) {
+					const validation = options.schema.safeParse(parsedArgs);
+					if (validation.success) {
+						return { data: validation.data, model: response?.model || model };
+					}
+					lastError = validation.error.issues
+						.map((issue) => `${issue.path.join('.') || 'value'}: ${issue.message}`)
+						.join('; ');
+				}
+			}
+
+			if (attempt < maxRetries) {
+				messages.push({
+					role: 'assistant',
+					content: assistantMessage?.content ?? null,
+					...(assistantMessage?.tool_calls ? { tool_calls: assistantMessage.tool_calls } : {})
+				});
+				messages.push({
+					role: 'user',
+					content: `Your previous response was invalid: ${lastError}. Call the tool '${options.tool.function.name}' with valid JSON arguments matching the schema.`
+				});
+			}
+		}
+
+		throw new StructuredOutputError(`AI returned an invalid structured response: ${lastError}`);
 	}
 
 	async testConnection(): Promise<TestConnectionResult> {

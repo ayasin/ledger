@@ -3,37 +3,56 @@ import type { RequestHandler } from './$types';
 import { TransactionRepository } from '$lib/server/repositories/transactions';
 import { CategoryRepository } from '$lib/server/repositories/categories';
 import { TagRepository } from '$lib/server/repositories/tags';
+import { AiTransactionAnalysisRepository } from '$lib/server/repositories/ai-analyses';
 import { AccountingService } from '$lib/server/services/accounting';
+import { AiSettingsService } from '$lib/server/services/ai-settings';
+import { kickEnrichmentWorker } from '$lib/server/services/enrichment';
 import { z } from 'zod';
 
 const importSchema = z.object({
 	accountId: z.number().int().positive(),
 	columnMapping: z.record(z.string(), z.string()),
 	rows: z.array(z.array(z.string())),
-	hasHeader: z.boolean()
+	hasHeader: z.boolean(),
+	enrichWithAi: z.boolean().optional()
 });
 
 interface ImportResult {
 	success: number;
 	failed: number;
 	errors: string[];
+	transactionIds: number[];
+	queued: number;
 }
 
 export const POST: RequestHandler = async ({ locals, request }) => {
 	try {
 		const body = await request.json();
-		const { accountId, columnMapping, rows } = importSchema.parse(body);
+		const { accountId, columnMapping, rows, enrichWithAi } = importSchema.parse(body);
 
 		const result: ImportResult = {
 			success: 0,
 			failed: 0,
-			errors: []
+			errors: [],
+			transactionIds: [],
+			queued: 0
 		};
 
 		const transactionRepo = new TransactionRepository(locals.db);
 		const categoryRepo = new CategoryRepository(locals.db);
 		const tagRepo = new TagRepository(locals.db);
+		const analysisRepo = new AiTransactionAnalysisRepository(locals.db);
 		const accountingService = new AccountingService();
+
+		let aiEnabled = false;
+		if (enrichWithAi !== false) {
+			try {
+				aiEnabled = (await new AiSettingsService(locals.db).getPublicSettings()).enabled;
+			} catch (error) {
+				console.error('Failed to check AI settings during import:', error);
+				aiEnabled = false;
+			}
+		}
 
 		// Get reverse mapping: field name -> column index
 		const fieldToColumn: Record<string, number> = {};
@@ -175,11 +194,22 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
 				// Create transaction
 				const transaction = await transactionRepo.create(transactionData, lines);
+				if (transaction.id) result.transactionIds.push(transaction.id);
 
 				// Add tags if any
 				if (tagIds.length > 0 && transaction.id) {
 					for (const tagId of tagIds) {
 						await transactionRepo.addTag(transaction.id, tagId);
+					}
+				}
+
+				// Queue AI enrichment without blocking/failing the import.
+				if (aiEnabled && transaction.id) {
+					try {
+						await analysisRepo.enqueue(transaction.id);
+						result.queued++;
+					} catch (error) {
+						console.error('Failed to queue AI enrichment for imported transaction:', error);
 					}
 				}
 
@@ -189,6 +219,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 				result.errors.push(`Row ${rowNum}: ${error instanceof Error ? error.message : 'Unknown error'}`);
 				result.failed++;
 			}
+		}
+
+		if (result.queued > 0) {
+			kickEnrichmentWorker(locals.db);
 		}
 
 		return json({

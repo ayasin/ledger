@@ -3,11 +3,14 @@ import type {
 	AccountStatus,
 	AccountType,
 	AiSettings,
+	AiTransactionAnalysis,
 	Attachment,
 	Category,
+	Receipt,
 	Tag,
 	Transaction,
 	TransactionLine,
+	TransactionLink,
 	TransactionStatus,
 	User
 } from './schema';
@@ -103,6 +106,45 @@ export interface AiSettingsRow {
 	enabled: number;
 	base_url: string;
 	model: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface ReceiptRow {
+	id: number;
+	filename: string;
+	file_path: string;
+	mime_type: string;
+	file_size: number;
+	status: string;
+	extracted_json: string | null;
+	matches_json: string | null;
+	matched_transaction_id: number | null;
+	error: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface AiTransactionAnalysisRow {
+	id: number;
+	transaction_id: number;
+	status: string;
+	suggestions_json: string | null;
+	model: string | null;
+	error: string | null;
+	attempts: number;
+	processing_started_at: number | null;
+	next_attempt_at: number | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface TransactionLinkRow {
+	id: number;
+	transaction_id: number;
+	related_transaction_id: number;
+	relationship: string;
+	source: string;
 	created_at: number;
 	updated_at: number;
 }
@@ -229,6 +271,51 @@ export function mapAiSettings(row: AiSettingsRow): AiSettings {
 		enabled: Boolean(row.enabled),
 		base_url: row.base_url,
 		model: row.model,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapReceipt(row: ReceiptRow): Receipt {
+	return {
+		id: row.id,
+		filename: row.filename,
+		file_path: row.file_path,
+		mime_type: row.mime_type,
+		file_size: row.file_size,
+		status: row.status as Receipt['status'],
+		extracted_json: row.extracted_json,
+		matches_json: row.matches_json,
+		matched_transaction_id: row.matched_transaction_id,
+		error: row.error,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapAiTransactionAnalysis(row: AiTransactionAnalysisRow): AiTransactionAnalysis {
+	return {
+		id: row.id,
+		transaction_id: row.transaction_id,
+		status: row.status as AiTransactionAnalysis['status'],
+		suggestions_json: row.suggestions_json,
+		model: row.model,
+		error: row.error,
+		attempts: row.attempts,
+		processing_started_at: fromNullableUnixSeconds(row.processing_started_at),
+		next_attempt_at: fromNullableUnixSeconds(row.next_attempt_at),
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapTransactionLink(row: TransactionLinkRow): TransactionLink {
+	return {
+		id: row.id,
+		transaction_id: row.transaction_id,
+		related_transaction_id: row.related_transaction_id,
+		relationship: row.relationship as TransactionLink['relationship'],
+		source: row.source as TransactionLink['source'],
 		created_at: fromUnixSeconds(row.created_at),
 		updated_at: fromUnixSeconds(row.updated_at)
 	};

@@ -25,6 +25,7 @@
 		columnMapping: Record<string, string>;
 		rows: string[][];
 		hasHeader: boolean;
+		enrichWithAi: boolean;
 	}
 
 	let {
@@ -42,6 +43,7 @@
 	let previewRows: string[][] = $state([]);
 	let step = $state<'upload' | 'mapping'>('upload');
 	let importing = $state(false);
+	let enrichWithAi = $state(true);
 
 	// Column mapping: CSV column index -> field name
 	let columnMapping = $state<Record<string, string>>({});
@@ -166,7 +168,8 @@
 			accountId,
 			columnMapping,
 			rows: dataRows,
-			hasHeader
+			hasHeader,
+			enrichWithAi
 		});
 	}
 
@@ -178,6 +181,7 @@
 		step = 'upload';
 		columnMapping = {};
 		hasHeader = true;
+		enrichWithAi = true;
 	}
 
 	function handleClose() {
@@ -272,6 +276,20 @@
 						</tbody>
 					</table>
 				</div>
+
+				<label class="flex items-start gap-3 text-sm text-gray-700">
+					<input
+						type="checkbox"
+						bind:checked={enrichWithAi}
+						class="mt-0.5 h-4 w-4 text-blue-600 border-gray-300 rounded"
+					/>
+					<span>
+						Auto-categorize and tag with AI
+						<span class="block text-xs text-gray-500">
+							Runs in the background after import when AI is enabled in Settings. Explicit CSV categories/tags/multi-currency values are kept.
+						</span>
+					</span>
+				</label>
 
 				<!-- Preview -->
 				<div>
