@@ -1,6 +1,17 @@
 import type { Database, QueryParams } from '$lib/server/db';
-import { mapReceipt, type ReceiptRow } from '$lib/server/db/mappers';
-import type { NewReceipt, Receipt, ReceiptStatus } from '$lib/server/db/schema';
+import {
+	mapReceipt,
+	mapReceiptItem,
+	type ReceiptItemRow,
+	type ReceiptRow
+} from '$lib/server/db/mappers';
+import type {
+	NewReceipt,
+	Receipt,
+	ReceiptItem,
+	ReceiptItemStatus,
+	ReceiptStatus
+} from '$lib/server/db/schema';
 
 export interface ReceiptUpdate {
 	status?: ReceiptStatus;
@@ -96,5 +107,88 @@ export class ReceiptRepository {
 			[filePath]
 		);
 		return Number(row?.value ?? 0);
+	}
+
+	async createItems(
+		receiptId: number,
+		items: Array<{
+			extracted_json: string | null;
+			matches_json: string | null;
+			matched_transaction_id?: number | null;
+			status?: ReceiptItemStatus;
+		}>
+	): Promise<ReceiptItem[]> {
+		return this.db.transaction(() =>
+			items.map((item, index) => {
+				const row = this.db.get<ReceiptItemRow>(
+					`INSERT INTO receipt_items
+					 (receipt_id, item_index, extracted_json, matches_json, matched_transaction_id, status)
+					 VALUES (?, ?, ?, ?, ?, ?)
+					 RETURNING *`,
+					[
+						receiptId,
+						index,
+						item.extracted_json,
+						item.matches_json,
+						item.matched_transaction_id ?? null,
+						item.status ?? 'pending'
+					]
+				);
+				return mapReceiptItem(row!);
+			})
+		);
+	}
+
+	async findItems(receiptId: number): Promise<ReceiptItem[]> {
+		return this.db
+			.all<ReceiptItemRow>(
+				'SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY item_index ASC, id ASC',
+				[receiptId]
+			)
+			.map(mapReceiptItem);
+	}
+
+	async findItem(receiptId: number, itemId: number): Promise<ReceiptItem | null> {
+		const row = this.db.get<ReceiptItemRow>(
+			'SELECT * FROM receipt_items WHERE receipt_id = ? AND id = ? LIMIT 1',
+			[receiptId, itemId]
+		);
+		return row ? mapReceiptItem(row) : null;
+	}
+
+	async updateItem(
+		id: number,
+		data: {
+			matched_transaction_id?: number | null;
+			status?: ReceiptItemStatus;
+			matches_json?: string | null;
+		}
+	): Promise<ReceiptItem | null> {
+		const sets: string[] = [];
+		const params: QueryParams = [];
+		if (data.matched_transaction_id !== undefined) {
+			sets.push('matched_transaction_id = ?');
+			params.push(data.matched_transaction_id);
+		}
+		if (data.status !== undefined) {
+			sets.push('status = ?');
+			params.push(data.status);
+		}
+		if (data.matches_json !== undefined) {
+			sets.push('matches_json = ?');
+			params.push(data.matches_json);
+		}
+		sets.push('updated_at = unixepoch()');
+		params.push(id);
+		const row = this.db.get<ReceiptItemRow>(
+			`UPDATE receipt_items SET ${sets.join(', ')} WHERE id = ? RETURNING *`,
+			params
+		);
+		return row ? mapReceiptItem(row) : null;
+	}
+
+	async deleteItems(receiptId: number): Promise<number> {
+		const result = this.db.run('DELETE FROM receipt_items WHERE receipt_id = ?', [receiptId]);
+		return result.changes;
 	}
 }

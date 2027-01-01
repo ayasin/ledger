@@ -12,12 +12,17 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 	const id = parseInt(params.id, 10);
 	if (Number.isNaN(id)) return json({ error: { message: 'Invalid receipt ID' } }, { status: 400 });
 	try {
-		const body = await request.json();
-		const { lines, ...transactionData } = createTransactionSchema.parse(body);
+		const rawBody = await request.json();
+		const itemId =
+			rawBody && typeof rawBody.item_id === 'number' && Number.isInteger(rawBody.item_id)
+				? rawBody.item_id
+				: undefined;
+		const { lines, ...transactionData } = createTransactionSchema.parse(rawBody);
 		const result = await new ReceiptService(locals.db).createTransactionFromReceipt(
 			id,
 			transactionData,
-			lines
+			lines,
+			itemId
 		);
 		return json({ data: result }, { status: 201 });
 	} catch (error) {

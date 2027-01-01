@@ -6,7 +6,7 @@ import type { Database } from '$lib/server/db';
 import { AttachmentRepository } from '$lib/server/repositories/attachments';
 import { ReceiptRepository } from '$lib/server/repositories/receipts';
 import { TransactionRepository } from '$lib/server/repositories/transactions';
-import type { NewTransaction, Receipt, ReceiptStatus } from '$lib/server/db/schema';
+import type { NewTransaction, Receipt, ReceiptItem, ReceiptStatus } from '$lib/server/db/schema';
 import type { TransactionLineInput } from '$lib/server/services/accounting';
 import { ReceiptExtractionService } from '$lib/server/services/receipt-extraction';
 import {
@@ -19,7 +19,8 @@ const MAX_RECEIPT_SIZE = 10 * 1024 * 1024;
 const ALLOWED_TYPES: Record<string, string> = {
 	'image/jpeg': 'jpg',
 	'image/png': 'png',
-	'image/webp': 'webp'
+	'image/webp': 'webp',
+	'application/pdf': 'pdf'
 };
 
 export class ReceiptError extends Error {
@@ -47,15 +48,22 @@ export class ReceiptPartialCreateError extends Error {
 	}
 }
 
+export interface ReceiptItemView {
+	id: number;
+	index: number;
+	status: ReceiptItem['status'];
+	extracted: ExtractedReceipt | null;
+	matches: ReceiptMatch[] | null;
+	matchedTransactionId: number | null;
+}
+
 export interface ReceiptView {
 	id: number;
 	filename: string;
 	mimeType: string;
 	fileSize: number;
 	status: ReceiptStatus;
-	extracted: ExtractedReceipt | null;
-	matches: ReceiptMatch[] | null;
-	matchedTransactionId: number | null;
+	items: ReceiptItemView[];
 	error: string | null;
 	createdAt: Date;
 	updatedAt: Date;
@@ -76,7 +84,9 @@ const MAGIC_CHECKERS: Record<string, (buffer: Buffer) => boolean> = {
 	'image/webp': (buffer) =>
 		buffer.length >= 12 &&
 		buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-		buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+		buffer.subarray(8, 12).toString('ascii') === 'WEBP',
+	'application/pdf': (buffer) =>
+		buffer.subarray(0, Math.min(buffer.length, 1024)).includes(Buffer.from('%PDF-'))
 };
 
 function matchesMagicBytes(buffer: Buffer, mimeType: string): boolean {
@@ -92,16 +102,25 @@ function parseJson<T>(value: string | null): T | null {
 	}
 }
 
-export function toReceiptView(receipt: Receipt): ReceiptView {
+function toItemView(item: ReceiptItem): ReceiptItemView {
+	return {
+		id: item.id,
+		index: item.item_index,
+		status: item.status,
+		extracted: parseJson<ExtractedReceipt>(item.extracted_json),
+		matches: parseJson<ReceiptMatch[]>(item.matches_json),
+		matchedTransactionId: item.matched_transaction_id
+	};
+}
+
+export function toReceiptView(receipt: Receipt, items: ReceiptItem[] = []): ReceiptView {
 	return {
 		id: receipt.id,
 		filename: receipt.filename,
 		mimeType: receipt.mime_type,
 		fileSize: receipt.file_size,
 		status: receipt.status,
-		extracted: parseJson<ExtractedReceipt>(receipt.extracted_json),
-		matches: parseJson<ReceiptMatch[]>(receipt.matches_json),
-		matchedTransactionId: receipt.matched_transaction_id,
+		items: items.map(toItemView),
 		error: receipt.error,
 		createdAt: receipt.created_at,
 		updatedAt: receipt.updated_at
@@ -128,6 +147,11 @@ export class ReceiptService {
 		this.matchingService = options.matchingService ?? new ReceiptMatchingService(db);
 	}
 
+	private async getView(receipt: Receipt): Promise<ReceiptView> {
+		const items = await this.repo.findItems(receipt.id);
+		return toReceiptView(receipt, items);
+	}
+
 	async createReceipt(input: {
 		filename: string;
 		mimeType: string;
@@ -135,16 +159,16 @@ export class ReceiptService {
 	}): Promise<ReceiptView> {
 		const ext = ALLOWED_TYPES[input.mimeType];
 		if (!ext) {
-			throw new ReceiptError('Only JPEG, PNG, and WebP receipt images are supported', 400);
+			throw new ReceiptError('Only JPEG, PNG, WebP, and PDF receipts are supported', 400);
 		}
 		if (input.buffer.length === 0) {
 			throw new ReceiptError('Receipt file is empty', 400);
 		}
 		if (input.buffer.length > MAX_RECEIPT_SIZE) {
-			throw new ReceiptError('Receipt image must be 10 MB or smaller', 400);
+			throw new ReceiptError('Receipt file must be 10 MB or smaller', 400);
 		}
 		if (!matchesMagicBytes(input.buffer, input.mimeType)) {
-			throw new ReceiptError('Receipt file contents do not match its image type', 400);
+			throw new ReceiptError('Receipt file contents do not match its declared type', 400);
 		}
 
 		const uploadDir = getReceiptUploadDir();
@@ -160,24 +184,25 @@ export class ReceiptService {
 			file_size: input.buffer.length,
 			status: 'uploaded'
 		});
-		return toReceiptView(receipt);
+		return toReceiptView(receipt, []);
 	}
 
 	async listReceipts(status?: ReceiptStatus): Promise<ReceiptView[]> {
 		const receipts = await this.repo.findAll({ status });
-		return receipts.map(toReceiptView);
+		return Promise.all(receipts.map((receipt) => this.getView(receipt)));
 	}
 
 	async getReceipt(id: number): Promise<ReceiptView> {
 		const receipt = await this.repo.findById(id);
 		if (!receipt) throw new ReceiptError('Receipt not found', 404, 'NOT_FOUND');
-		return toReceiptView(receipt);
+		return this.getView(receipt);
 	}
 
 	async analyzeReceipt(id: number): Promise<ReceiptView> {
 		const receipt = await this.repo.findById(id);
 		if (!receipt) throw new ReceiptError('Receipt not found', 404, 'NOT_FOUND');
-		if (receipt.status === 'confirmed') {
+		const existingItems = await this.repo.findItems(id);
+		if (receipt.status === 'confirmed' || existingItems.some((item) => item.status === 'confirmed')) {
 			throw new ReceiptError('Confirmed receipts cannot be re-analyzed', 409, 'ALREADY_CONFIRMED');
 		}
 		if (analyzingReceiptIds.has(id)) {
@@ -188,23 +213,31 @@ export class ReceiptService {
 				status: 'failed',
 				error: 'Receipt file not found on disk'
 			});
-			return toReceiptView(failed!);
+			return this.getView(failed!);
 		}
 
 		analyzingReceiptIds.add(id);
 		try {
-			const { extracted } = await this.extractionService.extractFromImage(
+			const extraction = await this.extractionService.extractFromFile(
 				receipt.file_path,
 				receipt.mime_type
 			);
-			const matches = await this.matchingService.findMatches(extracted);
+			const matchesByReceipt = await Promise.all(
+				extraction.receipts.map((extracted) => this.matchingService.findMatches(extracted))
+			);
+			this.repo.deleteItems(id);
+			await this.repo.createItems(
+				id,
+				extraction.receipts.map((extracted, index) => ({
+					extracted_json: JSON.stringify(extracted),
+					matches_json: JSON.stringify(matchesByReceipt[index])
+				}))
+			);
 			const updated = await this.repo.update(id, {
 				status: 'analyzed',
-				extracted_json: JSON.stringify(extracted),
-				matches_json: JSON.stringify(matches),
 				error: null
 			});
-			return toReceiptView(updated!);
+			return this.getView(updated!);
 		} catch (error) {
 			await this.repo.update(id, {
 				status: 'failed',
@@ -216,12 +249,35 @@ export class ReceiptService {
 		}
 	}
 
-	async confirmReceipt(id: number, transactionId: number): Promise<ReceiptView> {
+	private async resolveItem(receiptId: number, itemId?: number) {
+		const items = await this.repo.findItems(receiptId);
+		if (items.length === 0) {
+			throw new ReceiptError('Receipt has not been analyzed yet', 400, 'NOT_ANALYZED');
+		}
+		let item: ReceiptItem | null;
+		if (itemId === undefined) {
+			if (items.length !== 1) {
+				throw new ReceiptError(
+					'item_id is required when a receipt contains multiple items',
+					400,
+					'ITEM_REQUIRED'
+				);
+			}
+			item = items[0];
+		} else {
+			item = await this.repo.findItem(receiptId, itemId);
+			if (!item) throw new ReceiptError('Receipt item not found', 404, 'ITEM_NOT_FOUND');
+		}
+		if (item.status === 'confirmed') {
+			throw new ReceiptError('Receipt item is already confirmed', 409, 'ALREADY_CONFIRMED');
+		}
+		return item;
+	}
+
+	async confirmReceipt(id: number, transactionId: number, itemId?: number): Promise<ReceiptView> {
 		const receipt = await this.repo.findById(id);
 		if (!receipt) throw new ReceiptError('Receipt not found', 404, 'NOT_FOUND');
-		if (receipt.status === 'confirmed') {
-			throw new ReceiptError('Receipt is already confirmed', 409, 'ALREADY_CONFIRMED');
-		}
+		const item = await this.resolveItem(id, itemId);
 		const transaction = await this.transactionRepo.findById(transactionId);
 		if (!transaction) throw new ReceiptError('Transaction not found', 404, 'TRANSACTION_NOT_FOUND');
 
@@ -233,28 +289,33 @@ export class ReceiptService {
 			mime_type: receipt.mime_type,
 			description: 'Receipt'
 		});
-		const updated = await this.repo.update(id, {
-			status: 'confirmed',
+		await this.repo.updateItem(item.id, {
 			matched_transaction_id: transactionId,
+			status: 'confirmed'
+		});
+		const remaining = await this.repo.findItems(id);
+		const allConfirmed = remaining.every((entry) => entry.status === 'confirmed');
+		const updated = await this.repo.update(id, {
+			status: allConfirmed ? 'confirmed' : 'analyzed',
+			matched_transaction_id: allConfirmed ? transactionId : null,
 			error: null
 		});
-		return toReceiptView(updated!);
+		return this.getView(updated!);
 	}
 
 	async createTransactionFromReceipt(
 		id: number,
 		data: NewTransaction,
-		lines: TransactionLineInput[]
+		lines: TransactionLineInput[],
+		itemId?: number
 	): Promise<{ transaction: Awaited<ReturnType<TransactionRepository['create']>>; receipt: ReceiptView }> {
 		const receipt = await this.repo.findById(id);
 		if (!receipt) throw new ReceiptError('Receipt not found', 404, 'NOT_FOUND');
-		if (receipt.status === 'confirmed') {
-			throw new ReceiptError('Receipt is already confirmed', 409, 'ALREADY_CONFIRMED');
-		}
+		const item = await this.resolveItem(id, itemId);
 
 		const transaction = await this.transactionRepo.create(data, lines);
 		try {
-			const view = await this.confirmReceipt(id, transaction.id);
+			const view = await this.confirmReceipt(id, transaction.id, item.id);
 			return { transaction, receipt: view };
 		} catch (error) {
 			throw new ReceiptPartialCreateError(transaction.id, error);
@@ -264,15 +325,13 @@ export class ReceiptService {
 	async deleteReceipt(id: number): Promise<void> {
 		const receipt = await this.repo.findById(id);
 		if (!receipt) throw new ReceiptError('Receipt not found', 404, 'NOT_FOUND');
-		if (receipt.status === 'confirmed') {
-			const attachmentCount = await this.attachmentRepo.countByFilePath(receipt.file_path);
-			if (attachmentCount > 0) {
-				throw new ReceiptError(
-					'Delete the linked attachment before deleting this confirmed receipt',
-					409,
-					'LINKED_ATTACHMENT'
-				);
-			}
+		const attachmentCount = await this.attachmentRepo.countByFilePath(receipt.file_path);
+		if (attachmentCount > 0) {
+			throw new ReceiptError(
+				'Delete the linked attachment before deleting this receipt',
+				409,
+				'LINKED_ATTACHMENT'
+			);
 		}
 		if (existsSync(receipt.file_path)) {
 			await unlink(receipt.file_path);
@@ -287,6 +346,6 @@ export class ReceiptService {
 			throw new ReceiptError('Receipt file not found on disk', 404, 'FILE_NOT_FOUND');
 		}
 		const buffer = await readFile(receipt.file_path);
-		return { receipt: toReceiptView(receipt), buffer };
+		return { receipt: await this.getView(receipt), buffer };
 	}
 }

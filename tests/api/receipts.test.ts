@@ -16,9 +16,11 @@ import { ReceiptRepository } from '../../src/lib/server/repositories/receipts';
 import { ReceiptService } from '../../src/lib/server/services/receipts';
 import { callHandler, readJson } from '../helpers/api';
 import { createTestDb, type TestDatabase } from '../helpers/db';
+import { createTestPdf } from '../helpers/pdf';
 import { seedAccount, seedTransaction } from '../helpers/seed';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const PDF = createTestPdf(['Receipt One', 'Receipt Two']);
 
 describe('Receipts API', () => {
 	let testDb: TestDatabase;
@@ -40,9 +42,9 @@ describe('Receipts API', () => {
 		rmSync(uploadDir, { recursive: true, force: true });
 	});
 
-	async function uploadViaApi(filename = 'receipt.png') {
+	async function uploadViaApi(filename = 'receipt.png', buffer: Buffer = PNG, mime = 'image/png') {
 		const form = new FormData();
-		form.append('file', new File([PNG], filename, { type: 'image/png' }));
+		form.append('file', new File([buffer as unknown as BlobPart], filename, { type: mime }));
 		const response = await callHandler({
 			handler: uploadReceipt,
 			db: testDb.db,
@@ -53,15 +55,59 @@ describe('Receipts API', () => {
 		return { response, body: await readJson(response) };
 	}
 
+	async function seedAnalyzedItem(receiptId: number, count = 1) {
+		const repo = new ReceiptRepository(testDb.db);
+		return repo.createItems(
+			receiptId,
+			Array.from({ length: count }, (_, index) => ({
+				extracted_json: JSON.stringify({
+					merchant: `Merchant ${index + 1}`,
+					date: '2025-01-15',
+					total_cents: 1234,
+					currency: 'USD',
+					line_items: [{ description: 'Item', amount_cents: 1234 }],
+					tip_cents: null,
+					tax_cents: null,
+					payment_last4: null,
+					reference: null,
+					confidence: 0.9
+				}),
+				matches_json: '[]'
+			}))
+		);
+	}
+
 	it('uploads, lists, fetches, serves, and deletes receipts', async () => {
 		const { response, body } = await uploadViaApi();
 		expect(response.status).toBe(201);
 		expect(body.data).toMatchObject({
 			filename: 'receipt.png',
 			mimeType: 'image/png',
-			status: 'uploaded'
+			status: 'uploaded',
+			items: []
 		});
 		const id = body.data.id;
+
+		const pdfUpload = await uploadViaApi('bundle.pdf', PDF, 'application/pdf');
+		expect(pdfUpload.response.status).toBe(201);
+		expect(pdfUpload.body.data).toMatchObject({
+			filename: 'bundle.pdf',
+			mimeType: 'application/pdf',
+			items: []
+		});
+		const pdfFileResponse = await callHandler({
+			handler: getReceiptFile,
+			db: testDb.db,
+			params: { id: String(pdfUpload.body.data.id) }
+		});
+		expect(pdfFileResponse.headers.get('content-type')).toBe('application/pdf');
+		expect(new Uint8Array(await pdfFileResponse.arrayBuffer())).toEqual(new Uint8Array(PDF));
+		await callHandler({
+			handler: deleteReceipt,
+			db: testDb.db,
+			params: { id: String(pdfUpload.body.data.id) },
+			method: 'DELETE'
+		});
 
 		const list = await callHandler({
 			handler: listReceipts,
@@ -187,16 +233,20 @@ describe('Receipts API', () => {
 								function: {
 									name: 'submit_receipt_extraction',
 									arguments: JSON.stringify({
-										merchant: 'Corner Store',
-										date: '2025-01-15',
-										total_cents: 1234,
-										currency: 'USD',
-										line_items: [{ description: 'Snacks', amount_cents: 1234 }],
-										tip_cents: null,
-										tax_cents: null,
-										payment_last4: '4242',
-										reference: null,
-										confidence: 0.9
+										receipts: [
+											{
+												merchant: 'Corner Store',
+												date: '2025-01-15',
+												total_cents: 1234,
+												currency: 'USD',
+												line_items: [{ description: 'Snacks', amount_cents: 1234 }],
+												tip_cents: null,
+												tax_cents: null,
+												payment_last4: '4242',
+												reference: null,
+												confidence: 0.9
+											}
+										]
 									})
 								}
 							}
@@ -225,9 +275,92 @@ describe('Receipts API', () => {
 		const analyzed = await readJson(response);
 		expect(analyzed.data).toMatchObject({
 			status: 'analyzed',
-			extracted: { merchant: 'Corner Store', total_cents: 1234 },
-			matches: []
+			items: [
+				{
+					index: 0,
+					status: 'pending',
+					extracted: { merchant: 'Corner Store', total_cents: 1234 },
+					matches: []
+				}
+			]
 		});
+	});
+
+	it('analyzes multi-receipt PDFs into multiple items and reports invalid PDFs', async () => {
+		const { body } = await uploadViaApi('uber-batch.pdf', PDF, 'application/pdf');
+		await new AiSettingsRepository(testDb.db).update({
+			enabled: true,
+			base_url: 'https://ollama.com/v1',
+			model: 'vision-model'
+		});
+		const receiptBase = {
+			date: '2025-01-15',
+			currency: 'USD',
+			line_items: [],
+			tip_cents: null,
+			tax_cents: null,
+			payment_last4: null,
+			reference: null,
+			confidence: 0.9
+		};
+		const toolResponse = {
+			model: 'vision-model',
+			choices: [
+				{
+					message: {
+						role: 'assistant',
+						content: null,
+						tool_calls: [
+							{
+								id: 'call_1',
+								type: 'function',
+								function: {
+									name: 'submit_receipt_extraction',
+									arguments: JSON.stringify({
+										receipts: [
+											{ ...receiptBase, merchant: 'Uber Trip 1', total_cents: 1000 },
+											{ ...receiptBase, merchant: 'Uber Trip 2', total_cents: 2000 }
+										]
+									})
+								}
+							}
+						]
+					}
+				}
+			]
+		};
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(
+				new Response(JSON.stringify(toolResponse), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			)
+		);
+		const response = await callHandler({
+			handler: analyzeReceipt,
+			db: testDb.db,
+			params: { id: String(body.data.id) },
+			method: 'POST'
+		});
+		expect(response.status).toBe(200);
+		const analyzed = await readJson(response);
+		expect(analyzed.data.items).toHaveLength(2);
+		expect(analyzed.data.items.map((item: any) => item.extracted.merchant)).toEqual([
+			'Uber Trip 1',
+			'Uber Trip 2'
+		]);
+
+		const badPdf = await uploadViaApi('bad.pdf', Buffer.from('%PDF-1.4 broken'), 'application/pdf');
+		const badResponse = await callHandler({
+			handler: analyzeReceipt,
+			db: testDb.db,
+			params: { id: String(badPdf.body.data.id) },
+			method: 'POST'
+		});
+		expect(badResponse.status).toBe(400);
+		expect((await readJson(badResponse)).error.code).toBe('INVALID_RECEIPT');
 	});
 
 	it('returns analysis errors for invalid IDs, missing receipts, disabled AI, and provider failures', async () => {
@@ -314,6 +447,7 @@ describe('Receipts API', () => {
 		const tx = await seedTransaction(testDb.db, account.id!);
 		const { body } = await uploadViaApi('confirm.png');
 		const id = body.data.id;
+		const [item] = await seedAnalyzedItem(id);
 
 		const invalidBody = await callHandler({
 			handler: confirmReceipt,
@@ -348,10 +482,36 @@ describe('Receipts API', () => {
 			body: { transaction_id: tx.id }
 		});
 		expect(confirmed.status).toBe(200);
-		expect((await readJson(confirmed)).data.status).toBe('confirmed');
+		expect((await readJson(confirmed)).data).toMatchObject({
+			status: 'confirmed',
+			items: [{ id: item.id, status: 'confirmed', matchedTransactionId: tx.id }]
+		});
+
+		// Multi-item receipt requires item_id.
+		const { body: multiBody } = await uploadViaApi('multi-confirm.png');
+		const multiItems = await seedAnalyzedItem(multiBody.data.id, 2);
+		const itemRequired = await callHandler({
+			handler: confirmReceipt,
+			db: testDb.db,
+			params: { id: String(multiBody.data.id) },
+			method: 'POST',
+			body: { transaction_id: tx.id }
+		});
+		expect(itemRequired.status).toBe(400);
+		expect((await readJson(itemRequired)).error.code).toBe('ITEM_REQUIRED');
+		const partialConfirm = await callHandler({
+			handler: confirmReceipt,
+			db: testDb.db,
+			params: { id: String(multiBody.data.id) },
+			method: 'POST',
+			body: { transaction_id: tx.id, item_id: multiItems[0].id }
+		});
+		expect(partialConfirm.status).toBe(200);
+		expect((await readJson(partialConfirm)).data.status).toBe('analyzed');
 
 		const { body: createBody } = await uploadViaApi('create.png');
 		const createId = createBody.data.id;
+		await seedAnalyzedItem(createId);
 		const createInvalidId = await callHandler({
 			handler: createFromReceipt,
 			db: testDb.db,
@@ -404,6 +564,7 @@ describe('Receipts API', () => {
 		// Partial failure path after transaction creation.
 		const { body: partialBody } = await uploadViaApi('partial.png');
 		const partialId = partialBody.data.id;
+		await seedAnalyzedItem(partialId);
 		vi.spyOn(ReceiptService.prototype, 'confirmReceipt').mockRejectedValueOnce(
 			new Error('attach failed')
 		);

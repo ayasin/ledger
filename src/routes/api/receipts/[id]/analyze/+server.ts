@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { ReceiptError, ReceiptService } from '$lib/server/services/receipts';
+import { ReceiptExtractionError } from '$lib/server/services/receipt-extraction';
 import { AiConfigError, AiProviderError, StructuredOutputError } from '$lib/server/services/ai';
 
 export const POST: RequestHandler = async ({ locals, params }) => {
@@ -12,6 +13,12 @@ export const POST: RequestHandler = async ({ locals, params }) => {
 	} catch (error) {
 		if (error instanceof ReceiptError) {
 			return json({ error: { message: error.message, code: error.code } }, { status: error.status });
+		}
+		if (error instanceof ReceiptExtractionError) {
+			return json(
+				{ error: { message: error.message, code: 'INVALID_RECEIPT' } },
+				{ status: 400 }
+			);
 		}
 		if (error instanceof AiConfigError) {
 			return json(

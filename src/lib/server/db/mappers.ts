@@ -7,6 +7,7 @@ import type {
 	Attachment,
 	Category,
 	Receipt,
+	ReceiptItem,
 	Tag,
 	Transaction,
 	TransactionLine,
@@ -121,6 +122,18 @@ export interface ReceiptRow {
 	matches_json: string | null;
 	matched_transaction_id: number | null;
 	error: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface ReceiptItemRow {
+	id: number;
+	receipt_id: number;
+	item_index: number;
+	extracted_json: string | null;
+	matches_json: string | null;
+	matched_transaction_id: number | null;
+	status: string;
 	created_at: number;
 	updated_at: number;
 }
@@ -288,6 +301,20 @@ export function mapReceipt(row: ReceiptRow): Receipt {
 		matches_json: row.matches_json,
 		matched_transaction_id: row.matched_transaction_id,
 		error: row.error,
+		created_at: fromUnixSeconds(row.created_at),
+		updated_at: fromUnixSeconds(row.updated_at)
+	};
+}
+
+export function mapReceiptItem(row: ReceiptItemRow): ReceiptItem {
+	return {
+		id: row.id,
+		receipt_id: row.receipt_id,
+		item_index: row.item_index,
+		extracted_json: row.extracted_json,
+		matches_json: row.matches_json,
+		matched_transaction_id: row.matched_transaction_id,
+		status: row.status as ReceiptItem['status'],
 		created_at: fromUnixSeconds(row.created_at),
 		updated_at: fromUnixSeconds(row.updated_at)
 	};

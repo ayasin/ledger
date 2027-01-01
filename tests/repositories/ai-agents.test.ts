@@ -67,6 +67,35 @@ describe('ReceiptRepository', () => {
 		expect(await repo.update(99999, { status: 'failed' })).toBeNull();
 		expect(await repo.delete(first.id)).toBe(true);
 		expect(await repo.delete(first.id)).toBe(false);
+
+		// Receipt items support updates and cascade on receipt deletion.
+		const withItems = await repo.create({
+			filename: 'bundle.pdf',
+			file_path: '/tmp/bundle.pdf',
+			mime_type: 'application/pdf',
+			file_size: 300
+		});
+		const items = await repo.createItems(withItems.id, [
+			{ extracted_json: '{}', matches_json: '[]' },
+			{ extracted_json: null, matches_json: null, status: 'confirmed' }
+		]);
+		expect(items).toHaveLength(2);
+		expect(await repo.findItems(withItems.id)).toHaveLength(2);
+		expect(await repo.findItem(withItems.id, items[0].id)).toMatchObject({ id: items[0].id });
+		expect(await repo.findItem(withItems.id, 99999)).toBeNull();
+		const updatedItem = await repo.updateItem(items[0].id, {
+			matches_json: '[{"score":1}]',
+			status: 'confirmed',
+			matched_transaction_id: null
+		});
+		expect(updatedItem).toMatchObject({
+			matches_json: '[{"score":1}]',
+			status: 'confirmed',
+			matched_transaction_id: null
+		});
+		expect(await repo.updateItem(99999, { status: 'pending' })).toBeNull();
+		expect(await repo.deleteItems(withItems.id)).toBe(2);
+		expect(await repo.findItems(withItems.id)).toEqual([]);
 	});
 });
 

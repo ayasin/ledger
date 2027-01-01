@@ -230,6 +230,33 @@ export interface NewReceipt {
 	updated_at?: Date;
 }
 
+export const receiptItemStatuses = ['pending', 'confirmed'] as const;
+export type ReceiptItemStatus = (typeof receiptItemStatuses)[number];
+
+export interface ReceiptItem {
+	id: number;
+	receipt_id: number;
+	item_index: number;
+	extracted_json: string | null;
+	matches_json: string | null;
+	matched_transaction_id: number | null;
+	status: ReceiptItemStatus;
+	created_at: Date;
+	updated_at: Date;
+}
+
+export interface NewReceiptItem {
+	id?: number;
+	receipt_id: number;
+	item_index: number;
+	extracted_json?: string | null;
+	matches_json?: string | null;
+	matched_transaction_id?: number | null;
+	status?: ReceiptItemStatus;
+	created_at?: Date;
+	updated_at?: Date;
+}
+
 export const aiAnalysisStatuses = ['pending', 'processing', 'complete', 'failed'] as const;
 export type AiAnalysisStatus = (typeof aiAnalysisStatuses)[number];
 

@@ -120,7 +120,8 @@ describe('runMigrations', () => {
 			expect(applied).toEqual([
 				'0001_initial.sql',
 				'0002_ai_settings.sql',
-				'0003_ai_agents.sql'
+				'0003_ai_agents.sql',
+				'0004_receipt_items.sql'
 			]);
 			expect(runMigrations(db, resolve(process.cwd(), 'migrations'))).toEqual([]);
 			const tables = db
@@ -136,6 +137,7 @@ describe('runMigrations', () => {
 					'ai_transaction_analyses',
 					'attachments',
 					'categories',
+					'receipt_items',
 					'receipts',
 					'tags',
 					'transaction_lines',
@@ -150,7 +152,8 @@ describe('runMigrations', () => {
 			).toEqual([
 				{ name: '0001_initial.sql' },
 				{ name: '0002_ai_settings.sql' },
-				{ name: '0003_ai_agents.sql' }
+				{ name: '0003_ai_agents.sql' },
+				{ name: '0004_receipt_items.sql' }
 			]);
 			expect(db.get<{ id: number }>('SELECT id FROM ai_settings')).toEqual({ id: 1 });
 		} finally {
@@ -168,7 +171,8 @@ describe('runMigrations', () => {
 			expect(applied).toEqual([
 				'0001_initial.sql',
 				'0002_ai_settings.sql',
-				'0003_ai_agents.sql'
+				'0003_ai_agents.sql',
+				'0004_receipt_items.sql'
 			]);
 			expect(db.get<{ id: number }>('SELECT id FROM ai_settings')).toEqual({ id: 1 });
 		} finally {

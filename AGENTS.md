@@ -88,7 +88,8 @@ tests/                      Vitest tests + helpers
 - `attachments` — receipt/document metadata (files on disk under `UPLOAD_DIR`, default `./data/uploads`)
 - `users` — auth users (`is_active`, bcrypt hash)
 - `ai_settings` — single-row AI provider configuration (`enabled`, `base_url`, `model`)
-- `receipts` — durable receipt upload/staging records (`extracted_json`, `matches_json`, `status`, `matched_transaction_id`)
+- `receipts` — durable uploaded receipt files (`status`, legacy analysis columns)
+- `receipt_items` — one row per extracted receipt within an upload (`extracted_json`, `matches_json`, `matched_transaction_id`, `status`) for multi-receipt PDFs/images
 - `ai_transaction_analyses` — durable enrichment queue + review suggestions (`suggestions_json`, `attempts`, retry fields)
 - `transaction_links` — accepted related-transaction associations (`fee_for`, `refund_for`, `transfer_pair`, `other`)
 
@@ -139,7 +140,7 @@ If any multi-currency field is present, all required fields must be present. For
 - **API key is env-only:** `AI_API_KEY` is read at runtime via `getAiApiKey()` in `src/lib/server/env.ts` and sent as `Authorization: Bearer <key>` when non-empty. It is required for Ollama Cloud and optional for local Ollama. The API returns only `hasApiKey` (boolean status); the key is never stored in the DB or returned. Restart the app after changing it.
 - `AiService` (`src/lib/server/services/ai.ts`) is the entry point for future AI features: `listModels()`, `chatCompletion(messages, options)`, `testConnection()`. It reads settings from the DB, uses `fetch` with a 30s default timeout, and throws `AiConfigError` (config/disabled) or `AiProviderError` (network/provider errors).
 - Settings endpoints are available to any authenticated user (all current users share full access; there is no role system).
-- **Receipt workflow:** `ReceiptExtractionService` (vision final tool `submit_receipt_extraction`) + `ReceiptMatchingService` (deterministic ±10 day/top-10/tolerance max($2,2%), account code last-4 except 1000–1003, attachment penalty). `/receipts` UI attaches to a match or creates a prefilled transaction (sequential create then attach; partial failure retry). Confirmed receipts remain durable; attachments sharing a receipt file must not unlink it.
+- **Receipt workflow:** JPEG/PNG/WebP images and PDF uploads (PDF max 10 pages, rendered to page images via `pdf-to-img`; up to 25 receipts per PDF). `ReceiptExtractionService` (vision final tool `submit_receipt_extraction` returning a `receipts[]` array so batched PDFs like Uber receipts are split into separate entries) + `ReceiptMatchingService` (deterministic ±10 day/top-10/tolerance max($2,2%), account code last-4 except 1000–1003, attachment penalty). Extraction results are stored as `receipt_items` rows; `/receipts` UI shows each extracted receipt separately and attaches to a match or creates a prefilled transaction per item (sequential create then attach; partial failure retry; `item_id` required when a file has multiple receipts). Confirmed receipts remain durable; attachments sharing a receipt file must not unlink it.
 - **Statement enrichment:** CSV import queues `ai_transaction_analyses`; in-process singleton worker + DB queue processes batches (up to 20) with stale-claim recovery/retries. Deterministic services: `PatternService`, `ExchangeRateService` (same-account/same-day rate evidence only), `MultiCurrencyValidationService`, `FeeAssociationService` (±14 days, same/cross-account Wise candidates, top 10). AI final tool `submit_transaction_enrichment`; strict tool-call validation with one corrective retry.
 - **Auto-apply:** confidence ≥0.85 for missing line categories, additive existing tags, and validated `fee_for` links; new tags/conflicts review-only; inferred multi-currency auto-applies only with consistent same-account/same-day rate evidence, confidence ≥0.90, exact reconciliation, marked `estimated`. Review UI (`/review`) supports per-suggestion accept/reject.
 - Tests mock `fetch` and use `AiSettingsService`/`AiService` against a test DB; keep API keys out of logs and API responses.
@@ -153,7 +154,7 @@ If any multi-currency field is present, all required fields must be present. For
   - `tests/helpers/seed.ts` — repository-based fixtures.
 - **Layout:** `tests/unit/`, `tests/repositories/`, `tests/api/`, `tests/scripts/`, `tests/db/`, `tests/hooks.test.ts`.
 - **Conventions:** Create a fresh test DB per test (`beforeEach`/`afterEach`), clean temp dirs, and exercise both success and error paths. For upload tests set `process.env.UPLOAD_DIR` to a temp directory. For route tests pass `db: null` or a throwing fake to cover 500 paths.
-- Current suite is 293 tests with very high backend coverage (99.5% statements, 99.6% lines, 100% functions, 91.1% branches); preserve or extend it when changing behavior.
+- Current suite is ~300 tests with very high backend coverage (99%+ statements/lines/functions); preserve or extend it when changing behavior.
 
 ## Environment
 

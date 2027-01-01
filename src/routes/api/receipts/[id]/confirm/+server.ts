@@ -4,7 +4,8 @@ import { ReceiptError, ReceiptService } from '$lib/server/services/receipts';
 import { z, ZodError } from 'zod';
 
 const confirmSchema = z.object({
-	transaction_id: z.number().int().positive()
+	transaction_id: z.number().int().positive(),
+	item_id: z.number().int().positive().optional()
 });
 
 export const POST: RequestHandler = async ({ locals, params, request }) => {
@@ -12,7 +13,11 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 	if (Number.isNaN(id)) return json({ error: { message: 'Invalid receipt ID' } }, { status: 400 });
 	try {
 		const body = confirmSchema.parse(await request.json());
-		const receipt = await new ReceiptService(locals.db).confirmReceipt(id, body.transaction_id);
+		const receipt = await new ReceiptService(locals.db).confirmReceipt(
+			id,
+			body.transaction_id,
+			body.item_id
+		);
 		return json({ data: receipt });
 	} catch (error) {
 		if (error instanceof ZodError) {

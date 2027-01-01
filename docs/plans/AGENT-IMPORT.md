@@ -297,9 +297,11 @@ Handles fees such as Wise transfer fees, FX fees, ATM fees, service charges, etc
   - Failed extraction state shows error + retry.
 - Add **Receipts** link to `Navigation.svelte`.
 
-### Initial scope
+### Upload formats
 
-- Images only for v1. PDF receipts need page-to-image conversion and are a follow-up phase.
+- Images (JPEG/PNG/WebP) and PDFs are supported.
+- PDFs are rendered to page images via `pdf-to-img` (max 10 pages) and sent to the vision model as page images.
+- A PDF/image may contain multiple separate receipts (e.g. Uber batches): extraction returns a `receipts[]` array, each stored as a `receipt_items` row with its own matching results, status, and matched transaction. `/receipts` displays each item separately; confirm/create require `item_id` when an upload contains multiple receipts.
 
 ## 5. Feature 2: Statement Import Enrichment
 
@@ -427,7 +429,7 @@ Maintain existing high coverage standard.
 1. **Worker:** in-process singleton worker + durable DB queue; triggered by import and lazy/process endpoint; UI polls status; stale `processing` reset after timeout; attempts + backoff; DB-backed claiming/locking; no separate worker process in v1.
 2. **AI output contract:** strict final tool call with Zod validation; one corrective retry on invalid/missing tool call; then `failed` (retryable). Batch output must cover all requested transaction IDs; missing IDs retried individually bounded then failed.
 3. **Receipt create semantics:** mirror current manual flow — sequential create transaction + lines, then attach receipt and mark confirmed; not atomic. UI handles partial failure with retry/link without duplicating transaction.
-4. **Receipt file lifecycle:** durable receipt record + shared file after confirm; authenticated preview endpoint; attachment delete never unlinks file referenced by a receipt; confirmed receipt deletion requires unlinking/deleting attachment first; unconfirmed delete removes file. Uploads: JPEG/PNG/WebP, 10 MB max, MIME + magic bytes, `UPLOAD_DIR/receipts`.
+4. **Receipt file lifecycle:** durable receipt record + shared file after confirm; authenticated preview endpoint; attachment delete never unlinks file referenced by a receipt; confirmed receipt deletion requires unlinking/deleting attachment first; unconfirmed delete removes file. Uploads: JPEG/PNG/WebP/PDF, 10 MB max, MIME + magic bytes, `UPLOAD_DIR/receipts`. PDF receipts up to 10 pages; multi-receipt PDFs create one `receipt_items` row per distinct receipt; uploads require `item_id` per confirm/create when multiple items exist.
 5. **Auto-apply:** threshold ≥0.85 for category/tags/fees; category only if line category null; existing tags additive (even on tagged transactions, never remove); fee link high-confidence validated; conflicts/new tags review-only; inferred multi-currency auto-applies only under same-day/same-account rate rule + confidence ≥0.90 + exact reconcile + marked `estimated`; explicit statement fields deterministic.
 6. **Model capability checks:** no proactive pre-check; rely on provider errors mapped to clear vision/tools configuration errors; Settings test connection lists models only.
 7. **Receipt matching defaults:** ±10 days; tolerance max($2, 2%); match `total_cents` and/or `receipt_total_cents`; normalized merchant similarity, currency compatibility, reference bonus, existing-attachment penalty; top 10; `accounts.code` as last-4 signal excluding reserved 1000–1003; single-line create fallback when extracted line items don’t reconcile.
@@ -435,7 +437,7 @@ Maintain existing high coverage standard.
 9. **Multi-currency inference:** rate must come from a transaction on the same account and same day; no consistent same-day/same-account rate → no multi-currency suggestion at all; no broader-history rate inference. Inferred auto-apply conditions as in #5; line amounts rewritten deterministically.
 10. **Review granularity:** suggestions grouped by transaction but individually selectable by stable key (category, tags, multi-currency, fee link, new tag); accept/reject specific keys or apply-all; rejecting one doesn’t affect others; accepting new tag creates/reuses tag; accepting fee link creates `transaction_links`.
 11. **Import resilience:** AI disabled or provider/model failure never blocks import; disabled → no queue rows; failures recorded as `failed`/retryable with UI status; import response backward-compatible plus created transaction IDs/queued count.
-12. **Statements/Receipts scope:** first phase enriches existing CSV import flow; PDF/image statement extraction and PDF receipts are follow-up phases.
+12. **Statements/Receipts scope:** first phase enriches existing CSV import flow; PDF/image statement extraction remains a follow-up phase. PDF receipt uploads are supported (rendered page images; up to 10 pages) and multi-receipt PDF batches are split into separate `receipt_items` with per-item matching/confirm/create.
 13. **Model:** single configured model (`deepseek-v4.1-flash:1214` recommended) initially; per-task model overrides/escalation deferred.
 14. **AI scope:** vision extraction + ambiguous interpretation/suggestions only; no AI database tools; deterministic code handles search, matching/scoring, history aggregation, arithmetic, validation, writes.
 15. **Receipt UX:** present deterministic ranked matches; user either attaches to a match or creates a new pre-filled transaction with receipt pre-attached; no silent field edits to existing transactions.

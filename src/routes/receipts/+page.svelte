@@ -4,6 +4,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import TextInput from '$lib/components/TextInput.svelte';
+	import { suggestReceiptAccountId } from '$lib/utils/receiptAccount';
 	import { onMount } from 'svelte';
 
 	interface Account {
@@ -48,15 +49,22 @@
 		has_attachment: boolean;
 	}
 
+	interface ReceiptItem {
+		id: number;
+		index: number;
+		status: 'pending' | 'confirmed';
+		extracted: ExtractedReceipt | null;
+		matches: ReceiptMatch[] | null;
+		matchedTransactionId: number | null;
+	}
+
 	interface Receipt {
 		id: number;
 		filename: string;
 		mimeType: string;
 		fileSize: number;
 		status: 'uploaded' | 'analyzed' | 'confirmed' | 'failed';
-		extracted: ExtractedReceipt | null;
-		matches: ReceiptMatch[] | null;
-		matchedTransactionId: number | null;
+		items: ReceiptItem[];
 		error: string | null;
 		createdAt: string;
 		updatedAt: string;
@@ -66,14 +74,31 @@
 	let accounts = $state<Account[]>([]);
 	let loading = $state(true);
 	let uploading = $state(false);
-	let analyzingId = $state<number | null>(null);
+	let analyzingIds = $state<number[]>([]);
 	let pageError = $state('');
+
+	function normalizeReceipt(raw: any): Receipt {
+		return {
+			...raw,
+			items: Array.isArray(raw?.items)
+				? raw.items.map((item: any, index: number) => ({
+						id: item.id,
+						index: typeof item.index === 'number' ? item.index : index,
+						status: item.status === 'confirmed' ? 'confirmed' : 'pending',
+						extracted: item.extracted ?? null,
+						matches: Array.isArray(item.matches) ? item.matches : [],
+						matchedTransactionId: item.matchedTransactionId ?? null
+					}))
+				: []
+		};
+	}
 
 	let createModalOpen = $state(false);
 	let modalReceipt = $state<Receipt | null>(null);
+	let modalItem = $state<ReceiptItem | null>(null);
 	let creating = $state(false);
 	let createError = $state('');
-	let partialFailure = $state<{ message: string; transactionId: number } | null>(null);
+	let partialFailure = $state<{ message: string; transactionId: number; itemId: number } | null>(null);
 
 	let createForm = $state({
 		accountId: '',
@@ -108,7 +133,7 @@
 				pageError = body.error?.message || 'Failed to load receipts';
 				return;
 			}
-			receipts = body.data || [];
+			receipts = (body.data || []).map(normalizeReceipt);
 		} catch (error) {
 			console.error('Failed to load receipts:', error);
 			pageError = 'Failed to load receipts';
@@ -127,28 +152,38 @@
 		}
 	}
 
+	async function uploadSingleFile(file: File): Promise<Receipt | null> {
+		const formData = new FormData();
+		formData.append('file', file);
+		const response = await fetch('/api/receipts', {
+			method: 'POST',
+			headers: getAuthHeaders(false),
+			body: formData
+		});
+		const body = await response.json();
+		if (!response.ok) {
+			pageError = body.error?.message || `Failed to upload ${file.name}`;
+			return null;
+		}
+		const uploaded = normalizeReceipt(body.data);
+		receipts = [uploaded, ...receipts];
+		return uploaded;
+	}
+
 	async function handleUpload(event: Event) {
 		const input = event.target as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file) return;
+		const files = Array.from(input.files ?? []);
+		if (files.length === 0) return;
 		uploading = true;
 		pageError = '';
 		try {
-			const formData = new FormData();
-			formData.append('file', file);
-			const response = await fetch('/api/receipts', {
-				method: 'POST',
-				headers: getAuthHeaders(false),
-				body: formData
-			});
-			const body = await response.json();
-			if (!response.ok) {
-				pageError = body.error?.message || 'Failed to upload receipt';
-				return;
+			const analysisPromises: Promise<void>[] = [];
+			for (const file of files) {
+				const uploaded = await uploadSingleFile(file);
+				// Start analyzing immediately as soon as each file is uploaded.
+				if (uploaded) analysisPromises.push(analyzeReceipt(uploaded.id));
 			}
-			const uploaded: Receipt = body.data;
-			receipts = [uploaded, ...receipts];
-			await analyzeReceipt(uploaded.id);
+			await Promise.all(analysisPromises);
 		} catch (error) {
 			console.error('Failed to upload receipt:', error);
 			pageError = 'Failed to upload receipt';
@@ -159,7 +194,7 @@
 	}
 
 	async function analyzeReceipt(id: number) {
-		analyzingId = id;
+		if (!analyzingIds.includes(id)) analyzingIds = [...analyzingIds, id];
 		pageError = '';
 		try {
 			const response = await fetch(`/api/receipts/${id}/analyze`, {
@@ -172,27 +207,30 @@
 				await loadReceipts();
 				return;
 			}
-			updateReceipt(body.data);
+			updateReceipt(normalizeReceipt(body.data));
+			// Reload from the server so extracted items and matches are always in sync.
+			await loadReceipts();
 		} catch (error) {
 			console.error('Failed to analyze receipt:', error);
 			pageError = 'Failed to analyze receipt';
 			await loadReceipts();
 		} finally {
-			analyzingId = null;
+			analyzingIds = analyzingIds.filter((currentId) => currentId !== id);
 		}
 	}
 
 	function updateReceipt(receipt: Receipt) {
-		receipts = receipts.map((item) => (item.id === receipt.id ? receipt : item));
+		const normalized = normalizeReceipt(receipt);
+		receipts = receipts.map((item) => (item.id === normalized.id ? normalized : item));
 	}
 
-	async function attachReceipt(receiptId: number, transactionId: number) {
+	async function attachReceipt(receiptId: number, transactionId: number, itemId?: number) {
 		pageError = '';
 		try {
 			const response = await fetch(`/api/receipts/${receiptId}/confirm`, {
 				method: 'POST',
 				headers: getAuthHeaders(),
-				body: JSON.stringify({ transaction_id: transactionId })
+				body: JSON.stringify({ transaction_id: transactionId, item_id: itemId })
 			});
 			const body = await response.json();
 			if (!response.ok) {
@@ -208,8 +246,8 @@
 		}
 	}
 
-	async function handleAttach(receiptId: number, transactionId: number) {
-		const ok = await attachReceipt(receiptId, transactionId);
+	async function handleAttach(receiptId: number, transactionId: number, itemId?: number) {
+		const ok = await attachReceipt(receiptId, transactionId, itemId);
 		if (ok) {
 			createModalOpen = false;
 			partialFailure = null;
@@ -237,29 +275,39 @@
 	}
 
 	async function viewReceiptFile(id: number) {
+		// Open the tab synchronously in the click gesture so popup blockers allow it,
+		// then load the authenticated receipt into that tab.
+		const receiptWindow = window.open('', '_blank');
 		try {
 			const response = await fetch(`/api/receipts/${id}/file`, {
 				headers: getAuthHeaders(false)
 			});
 			if (!response.ok) {
+				receiptWindow?.close();
 				alert('Failed to load receipt file');
 				return;
 			}
 			const blob = await response.blob();
 			const url = URL.createObjectURL(blob);
-			window.open(url, '_blank');
+			if (receiptWindow) {
+				receiptWindow.location.href = url;
+			} else {
+				window.open(url, '_blank');
+			}
 			setTimeout(() => URL.revokeObjectURL(url), 60_000);
 		} catch (error) {
+			receiptWindow?.close();
 			console.error('Failed to view receipt file:', error);
 			alert('Failed to load receipt file');
 		}
 	}
 
-	function openCreateModal(receipt: Receipt) {
+	function openCreateModal(receipt: Receipt, item: ReceiptItem) {
 		modalReceipt = receipt;
+		modalItem = item;
 		createError = '';
 		partialFailure = null;
-		const extracted = receipt.extracted;
+		const extracted = item.extracted;
 		const totalCents = extracted?.total_cents ?? 0;
 		const totalValue = (totalCents / 100).toFixed(2);
 		const items = extracted?.line_items ?? [];
@@ -277,8 +325,9 @@
 						}
 					];
 
+		const suggestedAccountId = suggestReceiptAccountId(item, accounts);
 		createForm = {
-			accountId: '',
+			accountId: suggestedAccountId !== null ? String(suggestedAccountId) : '',
 			date: extracted?.date || new Date().toISOString().slice(0, 10),
 			counterparty: extracted?.merchant || '',
 			total: totalValue,
@@ -288,12 +337,13 @@
 			memo: '',
 			lines: lines.length > 0 ? lines : [{ description: 'Receipt', amount: '0.00' }]
 		};
+		if (suggestedAccountId !== null) handleAccountChange();
 		createModalOpen = true;
 	}
 
 	function handleAccountChange() {
 		const account = accounts.find((item) => String(item.id) === createForm.accountId);
-		const extracted = modalReceipt?.extracted;
+		const extracted = modalItem?.extracted;
 		if (!account || !extracted) return;
 		const receiptTotal = extracted.total_cents !== null ? (extracted.total_cents / 100).toFixed(2) : '';
 		const receiptCurrency = extracted.currency?.toUpperCase() || '';
@@ -322,7 +372,7 @@
 	}
 
 	async function submitCreateTransaction() {
-		if (!modalReceipt) return;
+		if (!modalReceipt || !modalItem) return;
 		createError = '';
 		partialFailure = null;
 		if (!createForm.accountId) {
@@ -350,6 +400,7 @@
 				method: 'POST',
 				headers: getAuthHeaders(),
 				body: JSON.stringify({
+					item_id: modalItem.id,
 					transaction_date: `${createForm.date}T00:00:00.000Z`,
 					account_id: Number(createForm.accountId),
 					counterparty: createForm.counterparty || null,
@@ -372,7 +423,8 @@
 				if (body.error?.code === 'RECEIPT_ATTACH_FAILED' && body.error?.details?.transaction_id) {
 					partialFailure = {
 						message: body.error.message,
-						transactionId: body.error.details.transaction_id
+						transactionId: body.error.details.transaction_id,
+						itemId: modalItem.id
 					};
 					await loadReceipts();
 				} else {
@@ -402,9 +454,14 @@
 		});
 	}
 
-	function statusClass(status: Receipt['status']): string {
+	function displayStatus(receipt: Receipt): string {
+		return analyzingIds.includes(receipt.id) ? 'analyzing' : receipt.status;
+	}
+
+	function statusClass(status: string): string {
 		if (status === 'confirmed') return 'bg-green-100 text-green-800';
 		if (status === 'analyzed') return 'bg-blue-100 text-blue-800';
+		if (status === 'analyzing') return 'bg-indigo-100 text-indigo-800';
 		if (status === 'failed') return 'bg-red-100 text-red-800';
 		return 'bg-gray-100 text-gray-700';
 	}
@@ -422,7 +479,7 @@
 			<div>
 				<h1 class="text-3xl font-bold text-gray-900">Receipts</h1>
 				<p class="mt-1 text-sm text-gray-600">
-					Upload receipt images to extract details and find matching transactions.
+					Upload receipt images or PDFs (including multi-receipt PDF batches) to extract details and find matching transactions.
 				</p>
 			</div>
 			<label
@@ -430,11 +487,12 @@
 					? 'opacity-50 cursor-not-allowed bg-blue-600 text-white border-transparent'
 					: 'bg-blue-600 text-white border-transparent hover:bg-blue-700'}"
 			>
-				{uploading ? 'Uploading...' : 'Upload Receipt'}
+				{uploading || analyzingIds.length > 0 ? 'Processing...' : 'Upload Receipt'}
 				<input
 					type="file"
-					accept="image/jpeg,image/png,image/webp"
+					accept="image/jpeg,image/png,image/webp,application/pdf"
 					class="hidden"
+					multiple
 					disabled={uploading}
 					onchange={handleUpload}
 				/>
@@ -455,7 +513,7 @@
 		{:else if receipts.length === 0}
 			<Card title="No receipts yet">
 				<p class="text-sm text-gray-600">
-					Upload a receipt image (JPEG, PNG, or WebP) to extract its details and find matching
+					Upload a receipt image (JPEG, PNG, or WebP) or PDF to extract its details and find matching
 					transactions.
 				</p>
 			</Card>
@@ -468,14 +526,15 @@
 								<div>
 									<div class="flex items-center gap-2 flex-wrap">
 										<h2 class="text-lg font-semibold text-gray-900">{receipt.filename}</h2>
-										<span class="inline-flex px-2 py-0.5 rounded text-xs font-medium {statusClass(receipt.status)}">
-											{receipt.status}
+										<span class="inline-flex px-2 py-0.5 rounded text-xs font-medium {statusClass(displayStatus(receipt))}">
+											{displayStatus(receipt)}
 										</span>
 									</div>
 									<p class="text-xs text-gray-500 mt-1">
 										Uploaded {formatDate(receipt.createdAt)}
-										{#if receipt.matchedTransactionId}
-											· Linked to transaction #{receipt.matchedTransactionId}
+										{#if receipt.items.length > 0}
+											· {receipt.items.filter((item) => item.status === 'confirmed').length}/{receipt.items.length}
+											receipt{receipt.items.length === 1 ? '' : 's'} linked
 										{/if}
 									</p>
 								</div>
@@ -487,10 +546,10 @@
 										<Button
 											variant="outline"
 											size="small"
-											disabled={analyzingId === receipt.id}
+											disabled={analyzingIds.includes(receipt.id)}
 											onclick={() => analyzeReceipt(receipt.id)}
 										>
-											{analyzingId === receipt.id ? 'Analyzing...' : 'Analyze'}
+											{analyzingIds.includes(receipt.id) ? 'Analyzing...' : 'Analyze'}
 										</Button>
 									{/if}
 									<Button variant="danger" size="small" onclick={() => handleDelete(receipt)}>
@@ -505,103 +564,139 @@
 								</div>
 							{/if}
 
-							{#if receipt.extracted}
-								{@const extracted = receipt.extracted}
-								<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-md border border-gray-200 bg-gray-50 p-4 text-sm">
-									<div>
-										<span class="text-gray-500">Merchant:</span>
-										<span class="text-gray-900 font-medium">{extracted.merchant || '-'}</span>
-									</div>
-									<div>
-										<span class="text-gray-500">Date:</span>
-										<span class="text-gray-900">{extracted.date || '-'}</span>
-									</div>
-									<div>
-										<span class="text-gray-500">Total:</span>
-										<span class="text-gray-900 font-medium">
-											{extracted.total_cents !== null
-												? `${formatCurrency(extracted.total_cents)} ${extracted.currency || ''}`
-												: '-'}
-										</span>
-									</div>
-									<div>
-										<span class="text-gray-500">Card last-4:</span>
-										<span class="text-gray-900">{extracted.payment_last4 || '-'}</span>
-									</div>
-									{#if extracted.line_items.length > 0}
-										<div class="sm:col-span-2">
-											<span class="text-gray-500">Line items:</span>
-											<ul class="mt-1 list-disc list-inside text-gray-800">
-												{#each extracted.line_items as item}
-													<li>{item.description} — {formatCurrency(item.amount_cents)}</li>
-												{/each}
-											</ul>
-										</div>
-									{/if}
-								</div>
-
-								{#if receipt.status !== 'confirmed'}
-									<div>
-										<h3 class="text-sm font-semibold text-gray-900 mb-2">Possible matching transactions</h3>
-										{#if receipt.matches && receipt.matches.length > 0}
-											<div class="space-y-2">
-												{#each receipt.matches as match}
-													<div class="border border-gray-200 rounded-md p-3">
-														<div class="flex flex-wrap items-start justify-between gap-3">
-															<div class="text-sm">
-																<p class="font-medium text-gray-900">
-																	#{match.transaction.id} · {match.transaction.counterparty || 'Unknown counterparty'}
-																</p>
-																<p class="text-gray-600">
-																	{formatDate(match.transaction.transaction_date)} · {match.transaction.account.name}
-																	(***{match.transaction.account.code}) ·
-																	{formatCurrency(match.transaction.total_cents)}
-																	{match.transaction.receipt_currency
-																		? ` / ${formatCurrency(match.transaction.receipt_total_cents || 0)} ${match.transaction.receipt_currency}`
-																		: ''}
-																</p>
-																<p class="text-xs text-gray-500 mt-1">
-																	Score {match.score} ({match.confidence}) · {match.reasons.join('; ')}
-																</p>
-																{#if match.mismatches.length > 0}
-																	<p class="text-xs text-amber-700 mt-1">
-																		{match.mismatches.join('; ')}
-																	</p>
-																{/if}
-																{#if match.has_attachment}
-																	<p class="text-xs text-amber-700 mt-1">Already has an attachment</p>
-																{/if}
-															</div>
-															<Button
-																variant="primary"
-																size="small"
-																onclick={() => handleAttach(receipt.id, match.transaction.id)}
-															>
-																Attach to this transaction
-															</Button>
-														</div>
-													</div>
-												{/each}
+							{#if receipt.items && receipt.items.length > 0}
+								<div class="space-y-4">
+									{#each receipt.items as receiptItem, itemIndex}
+										<div class="border border-gray-200 rounded-md p-4 space-y-3">
+											<div class="flex flex-wrap items-center justify-between gap-2">
+												<div class="flex items-center gap-2">
+													<h3 class="text-sm font-semibold text-gray-900">
+														{receipt.items.length > 1
+															? `Receipt ${itemIndex + 1} of ${receipt.items.length}`
+															: 'Extracted Receipt'}
+													</h3>
+													{#if receiptItem.status === 'confirmed'}
+														<span class="inline-flex px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">
+															linked{receiptItem.matchedTransactionId
+																? ` to transaction #${receiptItem.matchedTransactionId}`
+																: ''}
+														</span>
+													{/if}
+												</div>
 											</div>
-										{:else}
-											<p class="text-sm text-gray-600">
-												No likely matching transactions found.
-											</p>
-										{/if}
-									</div>
-								{/if}
 
-								{#if receipt.status !== 'confirmed'}
-									<div class="pt-1">
-										<Button variant="outline" onclick={() => openCreateModal(receipt)}>
-											Create new transaction from receipt
-										</Button>
-									</div>
-								{/if}
+											{#if receiptItem.extracted}
+												{@const extracted = receiptItem.extracted}
+												<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-md border border-gray-200 bg-gray-50 p-4 text-sm">
+													<div>
+														<span class="text-gray-500">Merchant:</span>
+														<span class="text-gray-900 font-medium">{extracted.merchant || '-'}</span>
+													</div>
+													<div>
+														<span class="text-gray-500">Date:</span>
+														<span class="text-gray-900">{extracted.date || '-'}</span>
+													</div>
+													<div>
+														<span class="text-gray-500">Total:</span>
+														<span class="text-gray-900 font-medium">
+															{extracted.total_cents !== null
+																? `${formatCurrency(extracted.total_cents)} ${extracted.currency || ''}`
+																: '-'}
+														</span>
+													</div>
+													<div>
+														<span class="text-gray-500">Card last-4:</span>
+														<span class="text-gray-900">{extracted.payment_last4 || '-'}</span>
+													</div>
+													{#if extracted.line_items.length > 0}
+														<div class="sm:col-span-2">
+															<span class="text-gray-500">Line items:</span>
+															<ul class="mt-1 list-disc list-inside text-gray-800">
+																{#each extracted.line_items as lineItem}
+																	<li>{lineItem.description} — {formatCurrency(lineItem.amount_cents)}</li>
+																{/each}
+															</ul>
+														</div>
+													{/if}
+												</div>
+
+												{#if receiptItem.status !== 'confirmed'}
+													<div>
+														<h4 class="text-sm font-semibold text-gray-900 mb-2">Possible matching transactions</h4>
+														{#if receiptItem.matches && receiptItem.matches.length > 0}
+															<div class="space-y-2">
+																{#each receiptItem.matches as match}
+																	<div class="border border-gray-200 rounded-md p-3">
+																		<div class="flex flex-wrap items-start justify-between gap-3">
+																			<div class="text-sm">
+																				<p class="font-medium text-gray-900">
+																					#{match.transaction.id} · {match.transaction.counterparty || 'Unknown counterparty'}
+																				</p>
+																				<p class="text-gray-600">
+																					{formatDate(match.transaction.transaction_date)} · {match.transaction.account.name}
+																					(***{match.transaction.account.code}) ·
+																					{formatCurrency(match.transaction.total_cents)}
+																					{match.transaction.receipt_currency
+																						? ` / ${formatCurrency(match.transaction.receipt_total_cents || 0)} ${match.transaction.receipt_currency}`
+																						: ''}
+																				</p>
+																				<p class="text-xs text-gray-500 mt-1">
+																					Score {match.score} ({match.confidence}) · {match.reasons.join('; ')}
+																				</p>
+																				{#if match.mismatches.length > 0}
+																					<p class="text-xs text-amber-700 mt-1">
+																						{match.mismatches.join('; ')}
+																					</p>
+																				{/if}
+																				{#if match.has_attachment}
+																					<p class="text-xs text-amber-700 mt-1">Already has an attachment</p>
+																				{/if}
+																			</div>
+																			<Button
+																				variant="primary"
+																				size="small"
+																				onclick={() =>
+																					handleAttach(receipt.id, match.transaction.id, receiptItem.id)}
+																			>
+																				Attach to this transaction
+																			</Button>
+																		</div>
+																	</div>
+																{/each}
+															</div>
+														{:else}
+															<p class="text-sm text-gray-600">
+																No likely matching transactions found.
+															</p>
+														{/if}
+													</div>
+
+													<div class="pt-1">
+														<Button
+															variant="outline"
+															onclick={() => openCreateModal(receipt, receiptItem)}
+														>
+															Create new transaction from receipt
+														</Button>
+													</div>
+												{/if}
+											{/if}
+										</div>
+									{/each}
+								</div>
 							{/if}
 
-							{#if receipt.status === 'uploaded'}
+							{#if analyzingIds.includes(receipt.id)}
+								<div class="flex items-center gap-3 rounded-md border border-indigo-200 bg-indigo-50 p-4">
+									<div class="inline-block animate-spin rounded-full h-5 w-5 border-b-2 border-indigo-600"></div>
+									<p class="text-sm text-indigo-800">
+										Analyzing receipt{receipt.items.length > 0 ? 's' : ''} and finding matching transactions...
+									</p>
+								</div>
+							{:else if receipt.status === 'uploaded'}
 								<p class="text-sm text-gray-600">Not analyzed yet. Click Analyze to read the receipt.</p>
+							{:else if receipt.status === 'analyzed' && receipt.items.length === 0}
+								<p class="text-sm text-gray-600">No receipts could be extracted from this file.</p>
 							{/if}
 						</div>
 					</Card>
@@ -626,11 +721,36 @@
 						<Button
 							variant="outline"
 							size="small"
-							onclick={() => handleAttach(modalReceipt!.id, partialFailure!.transactionId)}
+							onclick={() =>
+								handleAttach(
+									modalReceipt!.id,
+									partialFailure!.transactionId,
+									partialFailure!.itemId
+								)}
 						>
 							Retry attaching receipt to transaction #{partialFailure.transactionId}
 						</Button>
 					{/if}
+				</div>
+			{/if}
+
+			{#if modalReceipt}
+				<div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
+					<p class="text-sm text-gray-700">
+						Receipt:
+						<span class="font-medium">{modalReceipt.filename}</span>
+						{#if modalItem && modalReceipt.items.length > 1}
+							· item {(modalItem.index ?? 0) + 1} of {modalReceipt.items.length}
+						{/if}
+					</p>
+					<Button
+						variant="outline"
+						size="small"
+						onclick={() => viewReceiptFile(modalReceipt!.id)}
+					>
+						<i class="fas fa-external-link-alt mr-2"></i>
+						View Receipt
+					</Button>
 				</div>
 			{/if}
 
