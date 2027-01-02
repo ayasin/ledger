@@ -9,9 +9,8 @@ import {
 } from '$lib/server/services/ai';
 
 export const MAX_STATEMENT_SIZE = 10 * 1024 * 1024;
-export const MAX_STATEMENT_PDF_PAGES = 15;
+export const MAX_STATEMENT_PDF_PAGES = 30;
 export const MAX_STATEMENT_TRANSACTIONS = 1000;
-export const STATEMENT_PAGES_PER_CHUNK = 2;
 
 const currencySchema = z
 	.string()
@@ -150,8 +149,8 @@ Dual-currency transactions:
 - The only original/receipt currencies currently used are USD and MXN. Set receipt_currency to either "USD" or "MXN"; never invent any other currency code.
 - If the statement only shows one currency amount, or the original/receipt currency is the same as the account/statement currency, leave receipt_currency and receipt_total_cents as null.
 - If the statement only shows a foreign amount with no separate charged amount, use that amount in amount_cents only if it is in the account currency; otherwise leave receipt fields null when uncertain.
-If a transaction spans multiple lines, combine only that transaction into one entry. Ignore page headers, footers, marketing text, and page numbers.
-Continuation pages: statements may split one transaction across a page break (for example, a continuation line showing only an exchange-rate calculation). Include that transaction only on the page where it starts; do not duplicate it when a page only contains continuation detail.
+If a transaction spans multiple lines or multiple pages, combine all of its lines/continuation detail into ONE complete entry. Ignore page headers, footers, marketing text, and page numbers.
+Continuation pages: statements may split one transaction across a page break (for example, a continuation line showing only an amount or exchange-rate calculation). Include the complete transaction once, on the page where it starts, and combine the continuation amounts/details into that same entry; never create a separate transaction from a continuation-only line or drop its amounts.
 Dual-currency example: if a line shows "1.10, MXN 20.00" for a USD account, set amount_cents = -110 (charged USD cents), receipt_currency = "MXN", and receipt_total_cents = 2000. If only one amount is shown, leave receipt_currency and receipt_total_cents null.
 If the provided pages contain no actual transactions, call the tool with an empty transactions array.
 Be efficient: do NOT write out a draft, numbered list, or detailed reasoning of the transactions in prose before calling the tool. Keep your analysis brief and call submit_statement_extraction directly with the final transactions array.
@@ -277,55 +276,33 @@ export class StatementExtractionService {
 			`Rendered ${pageUrls.length} page(s); waiting for the AI model to read the statement...`
 		);
 
-		const totalPages = pageUrls.length;
-		const chunks: Array<{ start: number; end: number; urls: string[] }> = [];
-		for (let startIndex = 0; startIndex < totalPages; startIndex += STATEMENT_PAGES_PER_CHUNK) {
-			const urls = pageUrls.slice(startIndex, startIndex + STATEMENT_PAGES_PER_CHUNK);
-			chunks.push({
-				start: startIndex + 1,
-				end: startIndex + urls.length,
-				urls
-			});
-		}
+		const contentParts: ChatContentPart[] = [
+			{
+				type: 'text',
+				text: `Extract every transaction from this ${accountCurrency} statement for account "${context.accountName}" (${pageUrls.length} page(s)). Return one transactions[] entry per actual transaction; do not include balances or summary rows. Some transactions may span page breaks—combine all lines and continuation details of a spanning transaction into one complete entry without duplicating or dropping amounts. Include both receipt/original currency and charged currency when both appear. Do not draft a list in prose; call submit_statement_extraction directly.`
+			},
+			...pageUrls.map<ChatContentPart>((url) => ({
+				type: 'image_url',
+				image_url: { url }
+			}))
+		];
 
-		const transactions: ExtractedStatementTransaction[] = [];
-		let model = '';
-		for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
-			const chunk = chunks[chunkIndex];
-			options.onStatus?.(
-				`Reading statement pages ${chunk.start}-${chunk.end} of ${totalPages} (batch ${chunkIndex + 1} of ${chunks.length})...`
-			);
-			const contentParts: ChatContentPart[] = [
-				{
-					type: 'text',
-					text: `Extract every transaction that STARTS on statement pages ${chunk.start}-${chunk.end} (batch ${chunkIndex + 1} of ${chunks.length}; ${totalPages} total page(s)) for ${accountCurrency} account "${context.accountName}". Return one transactions[] entry per actual transaction starting on these pages; do not include balances or summary rows. Ignore continuation lines from transactions that started on earlier pages and do not duplicate them. Include both receipt/original currency and charged currency when both appear. Do not draft a list in prose; call submit_statement_extraction directly.`
-				},
-				...chunk.urls.map<ChatContentPart>((url) => ({
-					type: 'image_url',
-					image_url: { url }
-				}))
-			];
-
-			const result = await this.aiService.requestStructured({
-				systemPrompt: SYSTEM_PROMPT,
-				userContent: contentParts,
-				tool: STATEMENT_EXTRACTION_TOOL,
-				schema: extractedStatementSchema,
-				capability: 'vision',
-				temperature: 0.1,
-				maxTokens: 250_000,
-				timeoutMs: 300_000,
-				reasoningEffort: 'none',
-				maxRetries: 2,
-				...(options.onProgress ? { onProgress: options.onProgress } : {})
-			});
-			model = result.model;
-			transactions.push(
-				...result.data.transactions.map((transaction) =>
-					normalizeStatementTransaction(transaction, accountCurrency)
-				)
-			);
-		}
+		const result = await this.aiService.requestStructured({
+			systemPrompt: SYSTEM_PROMPT,
+			userContent: contentParts,
+			tool: STATEMENT_EXTRACTION_TOOL,
+			schema: extractedStatementSchema,
+			capability: 'vision',
+			temperature: 0.1,
+			maxTokens: 250_000,
+			timeoutMs: 300_000,
+			reasoningEffort: 'none',
+			maxRetries: 2,
+			...(options.onProgress ? { onProgress: options.onProgress } : {})
+		});
+		const transactions = result.data.transactions.map((transaction) =>
+			normalizeStatementTransaction(transaction, accountCurrency)
+		);
 
 		if (transactions.length === 0) {
 			throw new StatementExtractionError('No transactions were found in this statement PDF');
@@ -338,7 +315,7 @@ export class StatementExtractionService {
 
 		return {
 			transactions,
-			model
+			model: result.model
 		};
 	}
 }

@@ -72,54 +72,38 @@ describe('StatementExtractionService', () => {
 		expect(options.userContent).toHaveLength(3);
 		expect(options.userContent[0].text).toContain('USD');
 		expect(options.userContent[0].text).toContain('Checking');
-		expect(options.userContent[0].text).toContain('pages 1-2');
-		expect(options.userContent[0].text).toContain('2 total page(s)');
+		expect(options.userContent[0].text).toContain('2 page(s)');
+		expect(options.userContent[0].text).toContain('span page breaks');
 		expect(options.userContent[1].image_url.url).toMatch(/^data:image\/png;base64,/);
 		expect(options.systemPrompt).toContain('charges, purchases, withdrawals, debits');
 		expect(options.systemPrompt).toContain('opening/closing balances');
 	});
 
-	it('splits larger statements into page batches and combines extracted transactions', async () => {
+	it('sends the full PDF in one request so page-spanning transactions are not split', async () => {
 		const aiService = {
-			requestStructured: vi
-				.fn()
-				.mockResolvedValueOnce({
-					data: { transactions: [extractedTransaction] },
-					model: 'vision-model'
-				})
-				.mockResolvedValueOnce({
-					data: {
-						transactions: [{ ...extractedTransaction, counterparty: 'Page Three Merchant' }]
-					},
-					model: 'vision-model'
-				})
-				.mockResolvedValueOnce({
-					data: {
-						transactions: [{ ...extractedTransaction, counterparty: 'Page Five Merchant' }]
-					},
-					model: 'vision-model'
-				})
+			requestStructured: vi.fn().mockResolvedValue({
+				data: {
+					transactions: [
+						extractedTransaction,
+						{ ...extractedTransaction, counterparty: 'Page Three Merchant' },
+						{ ...extractedTransaction, counterparty: 'Page Five Merchant' }
+					]
+				},
+				model: 'vision-model'
+			})
 		};
 		const service = new StatementExtractionService(testDb.db, aiService as any);
-		const statuses: string[] = [];
 		const result = await service.extractFromPdf(
 			createTestPdf(['Page 1', 'Page 2', 'Page 3', 'Page 4', 'Page 5']),
-			{ accountName: 'Checking', accountCurrency: 'USD' },
-			{ onStatus: (message) => statuses.push(message) }
+			{ accountName: 'Checking', accountCurrency: 'USD' }
 		);
-		expect(aiService.requestStructured).toHaveBeenCalledTimes(3);
-		expect(aiService.requestStructured.mock.calls[0][0].userContent).toHaveLength(3);
-		expect(aiService.requestStructured.mock.calls[1][0].userContent).toHaveLength(3);
-		expect(aiService.requestStructured.mock.calls[2][0].userContent).toHaveLength(2);
-		expect(aiService.requestStructured.mock.calls[2][0].userContent[0].text).toContain(
-			'pages 5-5'
+		expect(aiService.requestStructured).toHaveBeenCalledTimes(1);
+		expect(aiService.requestStructured.mock.calls[0][0].userContent).toHaveLength(6);
+		expect(aiService.requestStructured.mock.calls[0][0].userContent[0].text).toContain(
+			'5 page(s)'
 		);
-		expect(statuses).toEqual(
-			expect.arrayContaining([
-				expect.stringContaining('pages 1-2 of 5 (batch 1 of 3)'),
-				expect.stringContaining('pages 3-4 of 5 (batch 2 of 3)'),
-				expect.stringContaining('pages 5-5 of 5 (batch 3 of 3)')
-			])
+		expect(aiService.requestStructured.mock.calls[0][0].systemPrompt).toContain(
+			'spans multiple lines or multiple pages'
 		);
 		expect(result.transactions.map((tx) => tx.counterparty)).toEqual([
 			'Uber',
