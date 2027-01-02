@@ -3,7 +3,8 @@ import { POST as importTransactions } from '../../src/routes/api/transactions/im
 import { TransactionRepository } from '../../src/lib/server/repositories/transactions';
 import { callHandler, readJson } from '../helpers/api';
 import { createTestDb, type TestDatabase } from '../helpers/db';
-import { seedAccount, seedCategory, seedTag } from '../helpers/seed';
+import { seedAccount, seedCategory, seedTag, seedTransaction } from '../helpers/seed';
+import { ReceiptRepository } from '../../src/lib/server/repositories/receipts';
 
 describe('POST /api/transactions/import', () => {
 	let testDb: TestDatabase;
@@ -322,5 +323,122 @@ describe('POST /api/transactions/import', () => {
 		const body = await readJson(response);
 		expect(body.data.success).toBe(1);
 		expect(body.data.failed).toBe(1);
+	});
+
+	it('reports likely receipt matches for imported transactions and refreshes receipt match snapshots', async () => {
+		const receiptRepo = new ReceiptRepository(testDb.db);
+		const receipt = await receiptRepo.create({
+			filename: 'uber.png',
+			file_path: '/tmp/uber.png',
+			mime_type: 'image/png',
+			file_size: 20,
+			status: 'analyzed'
+		});
+		const [item] = await receiptRepo.createItems(receipt.id, [
+			{
+				extracted_json: JSON.stringify({
+					merchant: 'Uber',
+					date: '2025-01-15',
+					total_cents: 1234,
+					currency: 'USD',
+					line_items: [{ description: 'Ride', amount_cents: 1234 }],
+					tip_cents: null,
+					tax_cents: null,
+					payment_last4: null,
+					reference: null,
+					confidence: 0.9
+				}),
+				matches_json: '[]'
+			}
+		]);
+
+		const response = await callHandler({
+			handler: importTransactions,
+			db: testDb.db,
+			method: 'POST',
+			body: {
+				accountId,
+				columnMapping: { '0': 'date', '1': 'amount', '2': 'counterparty' },
+				hasHeader: false,
+				rows: [['2025-01-15', '12.34', 'Uber']]
+			}
+		});
+		expect(response.status).toBe(200);
+		const body = await readJson(response);
+		expect(body.data).toMatchObject({ success: 1, failed: 0, matchedRows: 1 });
+		expect(body.data.likelyMatches).toHaveLength(1);
+		const imported = body.data.likelyMatches[0];
+		expect(imported).toMatchObject({
+			transactionId: body.data.transactionIds[0],
+			rowNumber: 1,
+			counterparty: 'Uber',
+			amountCents: 1234,
+			currency: 'USD'
+		});
+		expect(imported.likelyMatches[0]).toMatchObject({
+			receipt_id: receipt.id,
+			receipt_filename: 'uber.png',
+			item_id: item.id,
+			score: 90,
+			confidence: 'high'
+		});
+
+		const refreshed = await receiptRepo.findItem(receipt.id, item.id);
+		const refreshedMatches = JSON.parse(refreshed!.matches_json!);
+		expect(refreshedMatches.some((match: any) => match.transaction.id === body.data.transactionIds[0])).toBe(true);
+	});
+
+	it('still succeeds when receipt matching fails', async () => {
+		testDb.db.exec('DROP TABLE receipt_items');
+		const response = await callHandler({
+			handler: importTransactions,
+			db: testDb.db,
+			method: 'POST',
+			body: {
+				accountId,
+				columnMapping: { '0': 'date', '1': 'amount', '2': 'counterparty' },
+				hasHeader: false,
+				rows: [['2025-01-15', '12.34', 'Uber']]
+			}
+		});
+		expect(response.status).toBe(200);
+		const body = await readJson(response);
+		expect(body.data).toMatchObject({
+			success: 1,
+			failed: 0,
+			matchedRows: 0,
+			likelyMatches: []
+		});
+	});
+
+	it('auto-categorizes and auto-tags imported rows from historical transactions even without AI', async () => {
+		const history = await seedTransaction(testDb.db, accountId, {
+			transaction_date: new Date('2025-01-01T00:00:00Z'),
+			counterparty: 'Uber',
+			total_cents: 900,
+			category_id: foodId
+		});
+		await new TransactionRepository(testDb.db).addTag(history.id!, workId);
+
+		const response = await callHandler({
+			handler: importTransactions,
+			db: testDb.db,
+			method: 'POST',
+			body: {
+				accountId,
+				columnMapping: { '0': 'date', '1': 'amount', '2': 'counterparty' },
+				hasHeader: false,
+				rows: [['2025-01-15', '12.34', 'Uber Trip']]
+			}
+		});
+		expect(response.status).toBe(200);
+		const body = await readJson(response);
+		expect(body.data).toMatchObject({ success: 1, failed: 0, queued: 0 });
+
+		const imported = await new TransactionRepository(testDb.db).findById(
+			body.data.transactionIds[0]
+		);
+		expect(imported!.lines[0].category_id).toBe(foodId);
+		expect(imported!.tags?.map((tag) => tag.id)).toEqual([workId]);
 	});
 });

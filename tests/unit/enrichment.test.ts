@@ -102,6 +102,8 @@ describe('EnrichmentService', () => {
 		const result = await service.processNextBatch(20);
 		expect(result).toEqual({ processed: 1, failed: 0, claimed: 1 });
 
+		expect(aiService.requestStructured.mock.calls[0][0].reasoningEffort).toBeUndefined();
+		expect(aiService.requestStructured.mock.calls[0][0].maxTokens).toBe(250_000);
 		const contextPayload = JSON.parse(aiService.requestStructured.mock.calls[0][0].userContent);
 		expect(contextPayload.transactions[0].transaction).toMatchObject({ id: target.id });
 		expect(contextPayload.transactions[0].patterns.categories[0]).toMatchObject({
@@ -314,11 +316,7 @@ describe('EnrichmentService', () => {
 		const storedStandalone = JSON.parse(
 			(await analyses.findByTransactionId(standalone.id!))!.suggestions_json!
 		);
-		expect(storedStandalone.suggestions[0]).toMatchObject({
-			type: 'fee_link',
-			applies_to_transaction_id: null,
-			status: 'pending'
-		});
+		expect(storedStandalone.suggestions).toEqual([]);
 
 		const invalid = await new TransactionLinkRepository(testDb.db).findByTransactionId(
 			invalidTargetFee.id!
@@ -471,7 +469,7 @@ describe('EnrichmentService', () => {
 		]);
 		const stored = accepted.suggestions!.suggestions;
 		expect(stored.filter((s) => s.status === 'applied')).toHaveLength(5);
-		expect(stored.find((s) => s.key === 'fee_link:standalone')?.status).toBe('pending');
+		expect(stored.find((s) => s.key === 'fee_link:standalone')).toBeUndefined();
 
 		const full = await txRepo.findById(target.id!);
 		expect(full!.lines[0].category_id).toBe(categoryB.id);
@@ -488,10 +486,11 @@ describe('EnrichmentService', () => {
 		expect(links).toHaveLength(1);
 		expect(links[0].related_transaction_id).toBe(principal.id);
 
-		const rejected = await service.rejectSuggestions(analysis.id, ['fee_link:standalone']);
+		const legacyStandalone = await analyses.findById(analysis.id);
+		const legacyStored = JSON.parse(legacyStandalone!.suggestions_json!);
 		expect(
-			rejected.suggestions!.suggestions.find((s) => s.key === 'fee_link:standalone')?.status
-		).toBe('rejected');
+			legacyStored.suggestions.find((s: any) => s.key === 'fee_link:standalone')?.status
+		).toBe('pending');
 
 		// Apply/reject all paths.
 		const second = await seedTransaction(testDb.db, account.id!, {
@@ -602,9 +601,16 @@ describe('EnrichmentService', () => {
 		await expect(service.acceptSuggestions(analysis.id, ['multi_currency'])).rejects.toThrow(
 			'Same-day exchange-rate evidence'
 		);
-		await expect(service.acceptSuggestions(analysis.id, ['fee_link:standalone'])).rejects.toThrow(
-			'Standalone fee'
+		await expect(
+			service.acceptSuggestions(analysis.id, ['fee_link:standalone'])
+		).resolves.toMatchObject({ id: analysis.id });
+		const rawStandalone = JSON.parse(
+			(await analyses.findById(analysis.id))!.suggestions_json!
 		);
+		expect(
+			rawStandalone.suggestions.find((suggestion: any) => suggestion.key === 'fee_link:standalone')
+				?.status
+		).toBe('applied');
 		await expect(service.rejectSuggestions(analysis.id, [])).rejects.toThrow('Select at least one');
 		await expect(service.rejectSuggestions(analysis.id, ['missing'])).rejects.toThrow('not found');
 

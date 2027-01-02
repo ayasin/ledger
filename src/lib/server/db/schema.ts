@@ -270,6 +270,7 @@ export interface AiTransactionAnalysis {
 	attempts: number;
 	processing_started_at: Date | null;
 	next_attempt_at: Date | null;
+	approved_at: Date | null;
 	created_at: Date;
 	updated_at: Date;
 }

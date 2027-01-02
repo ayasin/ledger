@@ -3,6 +3,8 @@
 		open?: boolean;
 		title?: string;
 		onclose?: () => void;
+		disableClose?: boolean;
+		closeOnBackdrop?: boolean;
 		children?: import('svelte').Snippet;
 		footer?: import('svelte').Snippet;
 	}
@@ -11,17 +13,20 @@
 		open = $bindable(false),
 		title,
 		onclose,
+		disableClose = false,
+		closeOnBackdrop = true,
 		children,
 		footer
 	}: Props = $props();
 
 	function handleBackdropClick(event: MouseEvent) {
-		if (event.target === event.currentTarget) {
+		if (event.target === event.currentTarget && closeOnBackdrop && !disableClose) {
 			close();
 		}
 	}
 
 	function close() {
+		if (disableClose) return;
 		open = false;
 		onclose?.();
 	}
@@ -55,7 +60,8 @@
 				{/if}
 				<button
 					onclick={close}
-					class="p-2 hover:bg-gray-100 rounded-md transition-colors text-gray-500 hover:text-gray-900"
+					disabled={disableClose}
+					class="p-2 hover:bg-gray-100 rounded-md transition-colors text-gray-500 hover:text-gray-900 disabled:opacity-30 disabled:cursor-not-allowed"
 					aria-label="Close"
 				>
 					<svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">

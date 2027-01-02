@@ -4,7 +4,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import TextInput from '$lib/components/TextInput.svelte';
-	import CsvImportModal, { type ImportData } from '$lib/components/CsvImportModal.svelte';
+	import CsvImportModal, { type ImportData, type ImportPdfData } from '$lib/components/CsvImportModal.svelte';
 	import { confirm } from '$lib/stores/confirmationStore';
 	import { onMount } from 'svelte';
 
@@ -18,6 +18,40 @@
 		currency: string;
 	}
 
+	interface LikelyReceiptMatch {
+		receipt_id: number;
+		receipt_filename: string;
+		item_id: number;
+		item_index: number;
+		extracted: {
+			merchant: string | null;
+			date: string | null;
+			total_cents: number | null;
+			currency: string | null;
+		};
+		score: number;
+		confidence: 'high' | 'medium' | 'low';
+		reasons: string[];
+		mismatches: string[];
+	}
+
+	interface ImportResult {
+		success: number;
+		failed: number;
+		errors: string[];
+		transactionIds: number[];
+		queued: number;
+		matchedRows: number;
+		likelyMatches: Array<{
+			transactionId: number;
+			rowNumber: number;
+			counterparty: string | null;
+			amountCents: number;
+			currency: string | null;
+			likelyMatches: LikelyReceiptMatch[];
+		}>;
+	}
+
 	let accounts = $state<Account[]>([]);
 	let loading = $state(true);
 	let addAccountModalOpen = $state(false);
@@ -25,6 +59,11 @@
 	let viewAccountModalOpen = $state(false);
 	let importModalOpen = $state(false);
 	let selectedAccount = $state<Account | null>(null);
+	let importResultModalOpen = $state(false);
+	let importResult = $state<ImportResult | null>(null);
+	let importAttachmentError = $state('');
+	let attachingKey = $state<string | null>(null);
+	let attachedItemIds = $state<number[]>([]);
 
 	let newAccount = $state({
 		code: '',
@@ -217,6 +256,14 @@
 		importModalOpen = true;
 	}
 
+	function showImportResult(result: ImportResult) {
+		importResult = result;
+		attachedItemIds = [];
+		importAttachmentError = '';
+		importModalOpen = false;
+		importResultModalOpen = true;
+	}
+
 	async function handleImport(data: ImportData) {
 		try {
 			const response = await fetch('/api/transactions/import', {
@@ -232,25 +279,64 @@
 			}
 
 			const result = await response.json();
-			const { success, failed, errors, queued } = result.data;
-
-			let message = `Import completed!\nSuccessful: ${success}\nFailed: ${failed}`;
-			if (queued > 0) {
-				message += `\nQueued for AI enrichment: ${queued}`;
-			}
-			if (errors.length > 0) {
-				message += '\n\nErrors:\n' + errors.slice(0, 10).join('\n');
-				if (errors.length > 10) {
-					message += `\n... and ${errors.length - 10} more`;
-				}
-			}
-
-			alert(message);
-			importModalOpen = false;
+			showImportResult(result.data);
 		} catch (error) {
 			console.error('Failed to import transactions:', error);
 			alert('Failed to import transactions');
 		}
+	}
+
+	async function handlePdfImport(data: ImportPdfData) {
+		try {
+			const response = await fetch('/api/transactions/import/pdf/commit', {
+				method: 'POST',
+				headers: getAuthHeaders(),
+				body: JSON.stringify(data)
+			});
+
+			if (!response.ok) {
+				const error = await response.json();
+				alert(error.error?.message || 'Failed to import statement transactions');
+				return;
+			}
+
+			const result = await response.json();
+			showImportResult(result.data);
+		} catch (error) {
+			console.error('Failed to import statement transactions:', error);
+			alert('Failed to import statement transactions');
+		}
+	}
+
+	async function handleAttachLikelyMatch(transactionId: number, match: LikelyReceiptMatch) {
+		const key = `${transactionId}-${match.item_id}`;
+		attachingKey = key;
+		importAttachmentError = '';
+		try {
+			const response = await fetch(`/api/receipts/${match.receipt_id}/confirm`, {
+				method: 'POST',
+				headers: getAuthHeaders(),
+				body: JSON.stringify({
+					transaction_id: transactionId,
+					item_id: match.item_id
+				})
+			});
+			const body = await response.json();
+			if (!response.ok) {
+				importAttachmentError = body.error?.message || 'Failed to attach receipt';
+				return;
+			}
+			attachedItemIds = [...attachedItemIds, match.item_id];
+		} catch (error) {
+			console.error('Failed to attach receipt:', error);
+			importAttachmentError = 'Failed to attach receipt';
+		} finally {
+			attachingKey = null;
+		}
+	}
+
+	function formatCents(cents: number): string {
+		return (cents / 100).toFixed(2);
 	}
 
 	function getTypeColor(type: string): string {
@@ -610,9 +696,136 @@
 	{/snippet}
 </Modal>
 
+<Modal bind:open={importResultModalOpen} title="Import Results" closeOnBackdrop={false}>
+	{#if importResult}
+		<div class="space-y-4">
+			<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+				<div class="rounded-md border border-green-200 bg-green-50 p-3">
+					<p class="text-green-700">Imported</p>
+					<p class="text-xl font-semibold text-green-900">{importResult.success}</p>
+				</div>
+				<div class="rounded-md border border-red-200 bg-red-50 p-3">
+					<p class="text-red-700">Failed</p>
+					<p class="text-xl font-semibold text-red-900">{importResult.failed}</p>
+				</div>
+				<div class="rounded-md border border-blue-200 bg-blue-50 p-3">
+					<p class="text-blue-700">Queued for AI</p>
+					<p class="text-xl font-semibold text-blue-900">{importResult.queued}</p>
+				</div>
+				<div class="rounded-md border border-indigo-200 bg-indigo-50 p-3">
+					<p class="text-indigo-700">Rows with matches</p>
+					<p class="text-xl font-semibold text-indigo-900">{importResult.matchedRows}</p>
+				</div>
+			</div>
+
+			{#if importResult.errors.length > 0}
+				<div class="p-3 bg-red-50 border border-red-200 rounded-md">
+					<p class="text-sm font-medium text-red-800 mb-1">Import errors</p>
+					<ul class="list-disc list-inside text-xs text-red-700 space-y-0.5">
+						{#each importResult.errors.slice(0, 10) as errorMessage}
+							<li>{errorMessage}</li>
+						{/each}
+					</ul>
+					{#if importResult.errors.length > 10}
+						<p class="text-xs text-red-700 mt-1">... and {importResult.errors.length - 10} more</p>
+					{/if}
+				</div>
+			{/if}
+
+			{#if importAttachmentError}
+				<div class="p-3 bg-red-50 border border-red-200 rounded-md">
+					<p class="text-sm text-red-600">{importAttachmentError}</p>
+				</div>
+			{/if}
+
+			{#if importResult.likelyMatches.length === 0}
+				<p class="text-sm text-gray-600">
+					No pending receipts matched these imported transactions.
+				</p>
+			{:else}
+				<div>
+					<h3 class="text-sm font-semibold text-gray-900">Likely receipt matches</h3>
+					<p class="text-xs text-gray-500">
+						Review the matched pending receipts below and attach the right receipt to the
+						imported transaction.
+					</p>
+				</div>
+				<div class="space-y-3">
+					{#each importResult.likelyMatches as rowMatch}
+						<div class="rounded-md border border-gray-200 p-3 space-y-2">
+							<p class="text-sm font-medium text-gray-900">
+								Row {rowMatch.rowNumber} · Transaction #{rowMatch.transactionId} ·
+								{rowMatch.counterparty || 'Unknown counterparty'} ·
+								{formatCents(rowMatch.amountCents)}
+								{rowMatch.currency || ''}
+							</p>
+							<div class="space-y-2">
+								{#each rowMatch.likelyMatches as match}
+									<div class="rounded border border-gray-100 bg-gray-50 p-3">
+										<div class="flex flex-wrap items-start justify-between gap-3">
+											<div class="text-sm">
+												<p class="font-medium text-gray-900">
+													{match.receipt_filename}
+													{#if match.item_index > 0}
+														(item {match.item_index + 1})
+													{/if}
+													· {match.extracted.merchant || 'Unknown merchant'}
+												</p>
+												<p class="text-gray-600">
+													{match.extracted.date || 'No date'}
+													{#if match.extracted.total_cents !== null}
+														· {formatCents(match.extracted.total_cents)}
+														{match.extracted.currency || ''}
+													{/if}
+												</p>
+												<p class="text-xs text-gray-500 mt-1">
+													Score {match.score} ({match.confidence}) · {match.reasons.join('; ')}
+												</p>
+												{#if match.mismatches.length > 0}
+													<p class="text-xs text-amber-700 mt-1">
+														{match.mismatches.join('; ')}
+													</p>
+												{/if}
+											</div>
+											{#if attachedItemIds.includes(match.item_id)}
+												<span class="inline-flex px-2 py-1 rounded text-xs font-medium bg-green-100 text-green-800">
+													Attached
+												</span>
+											{:else}
+												<Button
+													variant="primary"
+													size="small"
+													disabled={attachingKey === `${rowMatch.transactionId}-${match.item_id}`}
+													onclick={() => handleAttachLikelyMatch(rowMatch.transactionId, match)}
+												>
+													{attachingKey === `${rowMatch.transactionId}-${match.item_id}`
+														? 'Attaching...'
+														: 'Attach to this transaction'}
+												</Button>
+											{/if}
+										</div>
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#snippet footer()}
+		<Button variant="outline" onclick={() => (importResultModalOpen = false)}>
+			Close
+		</Button>
+	{/snippet}
+</Modal>
+
 <CsvImportModal
 	bind:open={importModalOpen}
 	accountId={selectedAccount?.id}
 	accountName={selectedAccount?.name}
+	accountCurrency={selectedAccount?.currency}
 	onimport={handleImport}
+	onpdfimport={handlePdfImport}
 />

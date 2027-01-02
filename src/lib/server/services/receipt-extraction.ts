@@ -203,8 +203,9 @@ export class ReceiptExtractionService {
 			schema: extractedReceiptsSchema,
 			capability: 'vision',
 			temperature: 0.1,
-			maxTokens: 4000,
-			timeoutMs: 90_000
+			maxTokens: 250_000,
+			timeoutMs: 90_000,
+			reasoningEffort: 'none'
 		});
 		return {
 			receipts: result.data.receipts as ExtractedReceipt[],

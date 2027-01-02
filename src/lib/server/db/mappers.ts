@@ -148,6 +148,7 @@ export interface AiTransactionAnalysisRow {
 	attempts: number;
 	processing_started_at: number | null;
 	next_attempt_at: number | null;
+	approved_at: number | null;
 	created_at: number;
 	updated_at: number;
 }
@@ -331,6 +332,7 @@ export function mapAiTransactionAnalysis(row: AiTransactionAnalysisRow): AiTrans
 		attempts: row.attempts,
 		processing_started_at: fromNullableUnixSeconds(row.processing_started_at),
 		next_attempt_at: fromNullableUnixSeconds(row.next_attempt_at),
+		approved_at: fromNullableUnixSeconds(row.approved_at ?? null),
 		created_at: fromUnixSeconds(row.created_at),
 		updated_at: fromUnixSeconds(row.updated_at)
 	};

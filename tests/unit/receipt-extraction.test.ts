@@ -57,6 +57,8 @@ describe('ReceiptExtractionService', () => {
 		const options = aiService.requestStructured.mock.calls[0][0];
 		expect(options.tool).toEqual(RECEIPT_EXTRACTION_TOOL);
 		expect(options.capability).toBe('vision');
+		expect(options.maxTokens).toBe(250_000);
+		expect(options.reasoningEffort).toBe('none');
 		expect(options.schema).toBe(extractedReceiptsSchema);
 		expect(options.userContent[1].image_url.url).toMatch(/^data:image\/png;base64,/);
 		expect(JSON.stringify(options.systemPrompt)).toContain('multiple separate receipts');

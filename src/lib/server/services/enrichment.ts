@@ -207,6 +207,13 @@ export type SuggestionItem =
 	| (SuggestionBase & {
 			type: 'fee_link';
 			applies_to_transaction_id: number | null;
+			target_transaction?: {
+				id: number;
+				date: string;
+				account_id: number;
+				counterparty: string | null;
+				total_cents: number;
+			};
 	  });
 
 export interface StoredSuggestions {
@@ -249,6 +256,7 @@ export interface ReviewAnalysisView {
 	status: AiTransactionAnalysis['status'];
 	model: string | null;
 	error: string | null;
+	approvedAt: Date | null;
 	createdAt: Date;
 	updatedAt: Date;
 	suggestions: StoredSuggestions | null;
@@ -482,14 +490,18 @@ export class EnrichmentService {
 		}
 
 		// New tags (review-only)
+		const seenNewTagNames = new Set<string>();
 		for (const item of aiResult.new_tag_suggestions) {
+			const normalizedName = item.name.trim().toLowerCase();
+			if (!normalizedName || seenNewTagNames.has(normalizedName)) continue;
+			seenNewTagNames.add(normalizedName);
 			const existingTag = this.db.get<{ id: number }>(
 				'SELECT id FROM tags WHERE lower(name) = lower(?) LIMIT 1',
 				[item.name]
 			);
 			if (existingTag) continue;
 			suggestions.push({
-				key: `new_tag:${item.name.toLowerCase()}`,
+				key: `new_tag:${normalizedName}`,
 				type: 'new_tag',
 				name: item.name.trim(),
 				confidence: item.confidence,
@@ -537,43 +549,45 @@ export class EnrichmentService {
 			}
 		}
 
-		// Fee association
+		// Fee association: only create suggestions that would add a new link.
+		// Standalone fee classifications change nothing on the transaction, so they are not surfaced.
 		if (aiResult.fee_suggestion?.is_fee) {
 			const fee = aiResult.fee_suggestion;
-			if (fee.applies_to_transaction_id === null) {
-				suggestions.push({
-					key: 'fee_link:standalone',
-					type: 'fee_link',
-					applies_to_transaction_id: null,
-					confidence: fee.confidence,
-					rationale: fee.rationale,
-					status: 'pending'
-				});
-			} else if (context.fee_context) {
-				const candidateIds = context.fee_context.nearby_candidates.map((c) => c.transaction_id);
-				const validation = await this.fees.validateFeeSuggestion({
-					feeTransactionId: transaction.id,
-					principalTransactionId: fee.applies_to_transaction_id,
-					candidateIds
-				});
-				if (validation.valid) {
-					const canAutoApply = fee.confidence >= AUTO_APPLY_CONFIDENCE;
-					if (canAutoApply) {
-						await this.links.create({
-							transaction_id: transaction.id,
-							related_transaction_id: fee.applies_to_transaction_id,
-							relationship: 'fee_for',
-							source: 'ai'
+			const targetId = fee.applies_to_transaction_id;
+			if (targetId !== null && context.fee_context) {
+				const alreadyLinked = context.fee_context.existing_links.some(
+					(link) => link.relationship === 'fee_for' && link.related_transaction_id === targetId
+				);
+				if (alreadyLinked) {
+					// already linked; no suggestion needed
+				} else {
+					const candidateIds = context.fee_context.nearby_candidates.map(
+						(c) => c.transaction_id
+					);
+					const validation = await this.fees.validateFeeSuggestion({
+						feeTransactionId: transaction.id,
+						principalTransactionId: targetId,
+						candidateIds
+					});
+					if (validation.valid) {
+						const canAutoApply = fee.confidence >= AUTO_APPLY_CONFIDENCE;
+						if (canAutoApply) {
+							await this.links.create({
+								transaction_id: transaction.id,
+								related_transaction_id: targetId,
+								relationship: 'fee_for',
+								source: 'ai'
+							});
+						}
+						suggestions.push({
+							key: `fee_link:${targetId}`,
+							type: 'fee_link',
+							applies_to_transaction_id: targetId,
+							confidence: fee.confidence,
+							rationale: fee.rationale,
+							status: canAutoApply ? 'applied' : 'pending'
 						});
 					}
-					suggestions.push({
-						key: `fee_link:${fee.applies_to_transaction_id}`,
-						type: 'fee_link',
-						applies_to_transaction_id: fee.applies_to_transaction_id,
-						confidence: fee.confidence,
-						rationale: fee.rationale,
-						status: canAutoApply ? 'applied' : 'pending'
-					});
 				}
 			}
 		}
@@ -647,7 +661,7 @@ export class EnrichmentService {
 				schema: batchEnrichmentSchema,
 				capability: 'tools',
 				temperature: 0.1,
-				maxTokens: 4000,
+				maxTokens: 250_000,
 				timeoutMs: 60_000
 			});
 			batchResult = response.data;
@@ -709,19 +723,47 @@ export class EnrichmentService {
 	}
 
 	async listReviews(): Promise<ReviewAnalysisView[]> {
-		const analyses = await this.analyses.findAll({ limit: 200 });
+		const analyses = await this.analyses.findAll({ limit: 200, unapprovedOnly: true });
 		const views: ReviewAnalysisView[] = [];
 		for (const analysis of analyses) {
 			const full = await this.transactions.findById(analysis.transaction_id);
+			const suggestions = parseStoredSuggestions(analysis.suggestions_json);
+			if (suggestions) {
+				// Hide legacy no-op standalone fee classifications from older analyses.
+				suggestions.suggestions = suggestions.suggestions.filter(
+					(suggestion) =>
+						!(suggestion.type === 'fee_link' && suggestion.applies_to_transaction_id === null)
+				);
+				for (const suggestion of suggestions.suggestions) {
+					if (
+						suggestion.type === 'fee_link' &&
+						suggestion.applies_to_transaction_id !== null
+					) {
+						const target = await this.transactions.findById(
+							suggestion.applies_to_transaction_id
+						);
+						if (target) {
+							suggestion.target_transaction = {
+								id: target.id,
+								date: target.transaction_date.toISOString(),
+								account_id: target.account_id,
+								counterparty: target.counterparty,
+								total_cents: target.total_cents
+							};
+						}
+					}
+				}
+			}
 			views.push({
 				id: analysis.id,
 				transactionId: analysis.transaction_id,
 				status: analysis.status,
 				model: analysis.model,
 				error: analysis.error,
+				approvedAt: analysis.approved_at,
 				createdAt: analysis.created_at,
 				updatedAt: analysis.updated_at,
-				suggestions: parseStoredSuggestions(analysis.suggestions_json),
+				suggestions,
 				transaction: full
 					? {
 							id: full.id,
@@ -837,25 +879,25 @@ export class EnrichmentService {
 				}
 				this.applyPreparedMultiCurrency(full.id, validation.prepared);
 			} else if (suggestion.type === 'fee_link') {
-				if (suggestion.applies_to_transaction_id === null) {
-					throw new ReviewError('Standalone fee has no transaction to link to', 400);
+				if (suggestion.applies_to_transaction_id !== null) {
+					const feeContext = await this.fees.getFeeContext(full.id);
+					const candidateIds = feeContext?.nearby_candidates.map((c) => c.transaction_id) ?? [];
+					const validation = await this.fees.validateFeeSuggestion({
+						feeTransactionId: full.id,
+						principalTransactionId: suggestion.applies_to_transaction_id,
+						candidateIds
+					});
+					if (!validation.valid) {
+						throw new ReviewError(validation.error || 'Invalid fee link', 400);
+					}
+					await this.links.create({
+						transaction_id: full.id,
+						related_transaction_id: suggestion.applies_to_transaction_id,
+						relationship: 'fee_for',
+						source: 'ai'
+					});
 				}
-				const feeContext = await this.fees.getFeeContext(full.id);
-				const candidateIds = feeContext?.nearby_candidates.map((c) => c.transaction_id) ?? [];
-				const validation = await this.fees.validateFeeSuggestion({
-					feeTransactionId: full.id,
-					principalTransactionId: suggestion.applies_to_transaction_id,
-					candidateIds
-				});
-				if (!validation.valid) {
-					throw new ReviewError(validation.error || 'Invalid fee link', 400);
-				}
-				await this.links.create({
-					transaction_id: full.id,
-					related_transaction_id: suggestion.applies_to_transaction_id,
-					relationship: 'fee_for',
-					source: 'ai'
-				});
+				// Standalone fee confirmation changes no transaction fields or links.
 			}
 			suggestion.status = 'applied';
 		}
@@ -863,6 +905,46 @@ export class EnrichmentService {
 		await this.analyses.updateSuggestions(analysisId, JSON.stringify(stored));
 		const refreshed = await this.analyses.findById(analysisId);
 		return (await this.listReviews()).find((item) => item.id === refreshed!.id)!;
+	}
+
+	async approveReview(id: number): Promise<{ id: number; approvedAt: Date | null }> {
+		const analysis = await this.analyses.findById(id);
+		if (!analysis) throw new ReviewError('Analysis not found', 404, 'NOT_FOUND');
+		const stored = parseStoredSuggestions(analysis.suggestions_json);
+		if (stored) {
+			let changed = false;
+			for (const suggestion of stored.suggestions) {
+				if (suggestion.status === 'pending') {
+					suggestion.status = 'rejected';
+					changed = true;
+				}
+			}
+			if (changed) {
+				await this.analyses.updateSuggestions(id, JSON.stringify(stored));
+			}
+		}
+		const approved = await this.analyses.approve(id);
+		return { id: approved!.id, approvedAt: approved!.approved_at };
+	}
+
+	async approveAllReviews(): Promise<{ approved: number }> {
+		const analyses = await this.analyses.findAll({ unapprovedOnly: true, limit: 100000 });
+		for (const analysis of analyses) {
+			const stored = parseStoredSuggestions(analysis.suggestions_json);
+			if (!stored) continue;
+			let changed = false;
+			for (const suggestion of stored.suggestions) {
+				if (suggestion.status === 'pending') {
+					suggestion.status = 'rejected';
+					changed = true;
+				}
+			}
+			if (changed) {
+				await this.analyses.updateSuggestions(analysis.id, JSON.stringify(stored));
+			}
+		}
+		const approved = await this.analyses.approveAll();
+		return { approved };
 	}
 
 	async rejectSuggestions(
@@ -900,7 +982,7 @@ Rules:
 - Suggest categories only for the provided line_ids and only from the allowed category IDs. If a line already has a category, do not suggest overwriting it.
 - Suggest tags only from allowed tag IDs. New tag names are allowed only as review-only suggestions.
 - Be conservative: omit suggestions when historical patterns are weak or ambiguous.
-- Fee handling: if a transaction is a fee (e.g. Wise fee, FX fee, ATM fee, service fee), examine the nearby_candidates from fee_context (same or cross-account nearby transfers). Decide whether the fee applies to one of those candidate transaction IDs or is standalone (null). Only use candidate IDs from fee_context; never invent IDs. Fee rows should also receive normal category/tag suggestions when appropriate.
+- Fee handling: if a transaction is a fee (e.g. Wise fee, FX fee, ATM fee, service fee), examine the nearby_candidates from fee_context (same or cross-account nearby transfers). Decide whether the fee applies to one of those candidate transaction IDs or is standalone (null). Only use candidate IDs from fee_context; never invent IDs. If the fee is standalone (no matching related transaction), set applies_to_transaction_id to null; standalone fees do not create any transaction change or suggestion. Fee rows should still receive normal category/tag suggestions when appropriate.
 - Multi-currency: set multi_currency_suggestion ONLY if same_day_rate_evidence is non-null for that transaction. Use exactly the evidence receipt_currency and exchange_rate_thousandths. If evidence is null, set multi_currency_suggestion to null. Never infer a rate from other days.
 - Every transaction in the input must appear in results exactly once.
 - Return your result by calling submit_transaction_enrichment.`;

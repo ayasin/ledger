@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as listReviews } from '../../src/routes/api/ai/reviews/+server';
 import { POST as acceptReview } from '../../src/routes/api/ai/reviews/[id]/accept/+server';
 import { POST as rejectReview } from '../../src/routes/api/ai/reviews/[id]/reject/+server';
+import { POST as approveReview } from '../../src/routes/api/ai/reviews/[id]/approve/+server';
+import { POST as approveAllReviews } from '../../src/routes/api/ai/reviews/approve-all/+server';
 import { GET as getEnrichmentStatus } from '../../src/routes/api/ai/enrichment/status/+server';
 import { POST as processEnrichment } from '../../src/routes/api/ai/enrichment/process/+server';
 import { AiTransactionAnalysisRepository } from '../../src/lib/server/repositories/ai-analyses';
@@ -145,6 +147,82 @@ describe('AI reviews and enrichment API', () => {
 		expect(rejected.status).toBe(200);
 		expect((await readJson(rejected)).data.suggestions.suggestions[0].status).toBe('rejected');
 		expect(transaction.id).toBeDefined();
+	});
+
+	it('approves individual reviews and all pending reviews, hiding them from the queue', async () => {
+		const first = await seedCompletedAnalysis('3333', 'approve-tag-1');
+		const second = await seedCompletedAnalysis('4444', 'approve-tag-2');
+
+		const invalidId = await callHandler({
+			handler: approveReview,
+			db: testDb.db,
+			params: { id: 'abc' },
+			method: 'POST'
+		});
+		expect(invalidId.status).toBe(400);
+		const missing = await callHandler({
+			handler: approveReview,
+			db: testDb.db,
+			params: { id: '99999' },
+			method: 'POST'
+		});
+		expect(missing.status).toBe(404);
+
+		const approved = await callHandler({
+			handler: approveReview,
+			db: testDb.db,
+			params: { id: String(first.analysis.id) },
+			method: 'POST'
+		});
+		expect(approved.status).toBe(200);
+		const approvedBody = await readJson(approved);
+		expect(approvedBody.data.id).toBe(first.analysis.id);
+		expect(approvedBody.data.approvedAt).toBeTruthy();
+
+		const afterFirst = await callHandler({
+			handler: listReviews,
+			db: testDb.db,
+			url: 'http://localhost/api/ai/reviews'
+		});
+		const afterFirstIds = (await readJson(afterFirst)).data.map((review: any) => review.id);
+		expect(afterFirstIds).not.toContain(first.analysis.id);
+		expect(afterFirstIds).toContain(second.analysis.id);
+		expect(afterFirstIds).toHaveLength(1);
+
+		const rawFirst = JSON.parse(
+			(await analyses.findById(first.analysis.id))!.suggestions_json!
+		);
+		expect(rawFirst.suggestions.every((suggestion: any) => suggestion.status === 'rejected')).toBe(
+			true
+		);
+
+		const approveAll = await callHandler({
+			handler: approveAllReviews,
+			db: testDb.db,
+			method: 'POST'
+		});
+		expect(approveAll.status).toBe(200);
+		expect((await readJson(approveAll)).data.approved).toBe(1);
+		const afterAll = await callHandler({
+			handler: listReviews,
+			db: testDb.db,
+			url: 'http://localhost/api/ai/reviews'
+		});
+		expect((await readJson(afterAll)).data).toEqual([]);
+
+		const approveFailure = await callHandler({
+			handler: approveReview,
+			db: null,
+			params: { id: String(first.analysis.id) },
+			method: 'POST'
+		});
+		expect(approveFailure.status).toBe(500);
+		const approveAllFailure = await callHandler({
+			handler: approveAllReviews,
+			db: null,
+			method: 'POST'
+		});
+		expect(approveAllFailure.status).toBe(500);
 	});
 
 	it('returns enrichment queue status and starts processing', async () => {

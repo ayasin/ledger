@@ -47,13 +47,19 @@ export class AiTransactionAnalysisRepository {
 		return row ? mapAiTransactionAnalysis(row) : null;
 	}
 
-	async findAll(options: { status?: AiAnalysisStatus; limit?: number } = {}): Promise<AiTransactionAnalysis[]> {
+	async findAll(
+		options: { status?: AiAnalysisStatus; limit?: number; unapprovedOnly?: boolean } = {}
+	): Promise<AiTransactionAnalysis[]> {
 		const params: QueryParams = [];
-		let where = '';
+		const conditions: string[] = [];
 		if (options.status) {
-			where = 'WHERE status = ?';
+			conditions.push('status = ?');
 			params.push(options.status);
 		}
+		if (options.unapprovedOnly) {
+			conditions.push('approved_at IS NULL');
+		}
+		const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 		const limit = options.limit ?? 200;
 		return this.db
 			.all<AiTransactionAnalysisRow>(
@@ -62,6 +68,27 @@ export class AiTransactionAnalysisRepository {
 				[...params, limit]
 			)
 			.map(mapAiTransactionAnalysis);
+	}
+
+	async approve(id: number): Promise<AiTransactionAnalysis | null> {
+		const row = this.db.get<AiTransactionAnalysisRow>(
+			`UPDATE ai_transaction_analyses
+			 SET approved_at = COALESCE(approved_at, unixepoch()),
+			     updated_at = unixepoch()
+			 WHERE id = ?
+			 RETURNING *`,
+			[id]
+		);
+		return row ? mapAiTransactionAnalysis(row) : null;
+	}
+
+	async approveAll(): Promise<number> {
+		const result = this.db.run(
+			`UPDATE ai_transaction_analyses
+			 SET approved_at = unixepoch(), updated_at = unixepoch()
+			 WHERE approved_at IS NULL`
+		);
+		return result.changes;
 	}
 
 	async claimPending(limit = 20, staleAfterSeconds = 300): Promise<AiTransactionAnalysis[]> {

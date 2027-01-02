@@ -123,7 +123,8 @@ describe('AiTransactionAnalysisRepository', () => {
 			attempts: 0,
 			suggestions_json: null,
 			processing_started_at: null,
-			next_attempt_at: null
+			next_attempt_at: null,
+			approved_at: null
 		});
 		const second = await repo.enqueue(transactionId);
 		expect(second.id).toBe(first.id);
@@ -132,6 +133,26 @@ describe('AiTransactionAnalysisRepository', () => {
 		expect(await repo.findById(99999)).toBeNull();
 		expect(await repo.findByTransactionId(99999)).toBeNull();
 		expect(await repo.findAll({ status: 'pending' })).toHaveLength(1);
+	});
+
+	it('approves analyses and filters unapproved queue rows', async () => {
+		const first = await repo.enqueue(transactionId);
+		const account = await seedAccount(testDb.db, { code: '2001' });
+		const secondTx = (await seedTransaction(testDb.db, account.id!)).id!;
+		const second = await repo.enqueue(secondTx);
+
+		expect(await repo.approve(99999)).toBeNull();
+		const approvedFirst = await repo.approve(first.id);
+		expect(approvedFirst?.approved_at).toBeInstanceOf(Date);
+		expect((await repo.findAll({ unapprovedOnly: true })).map((a) => a.id)).toEqual([second.id]);
+		expect((await repo.findAll()).map((a) => a.id)).toEqual(
+			expect.arrayContaining([first.id, second.id])
+		);
+
+		expect(await repo.approveAll()).toBe(1);
+		expect(await repo.findAll({ unapprovedOnly: true })).toEqual([]);
+		expect(await repo.approveAll()).toBe(0);
+		expect((await repo.findById(second.id))?.approved_at).toBeInstanceOf(Date);
 	});
 
 	it('claims pending rows, recovers stale processing rows, and respects retry times', async () => {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ledger-v1';
+const CACHE_NAME = 'ledger-v2';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -45,16 +45,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Skip dev/Vite module requests so source files are never served stale during development
+  // (and so an older service worker can't poison HMR/dev navigation).
+  if (
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/@vite/') ||
+    url.pathname.startsWith('/@fs/') ||
+    url.pathname.startsWith('/.svelte-kit/') ||
+    url.pathname.endsWith('.svelte') ||
+    url.searchParams.has('t') ||
+    url.searchParams.has('v')
+  ) {
+    return;
+  }
+
+  const cacheResponse = (request, response) => {
+    if (!response || !response.ok || response.type !== 'basic') return;
+    const responseClone = response.clone();
+    caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
+  };
+
   // For navigation requests, try network first
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
           // Cache the response for offline use
-          const responseClone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(request, responseClone);
-          });
+          cacheResponse(request, response);
           return response;
         })
         .catch(() => {
@@ -72,21 +90,14 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       if (cached) {
         // Return cached version, but also update cache in background
-        fetch(request).then((response) => {
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(request, response);
-          });
-        });
+        fetch(request).then((response) => cacheResponse(request, response)).catch(() => {});
         return cached;
       }
 
       // Not in cache, fetch from network
       return fetch(request).then((response) => {
         // Cache for future use
-        const responseClone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(request, responseClone);
-        });
+        cacheResponse(request, response);
         return response;
       });
     })
